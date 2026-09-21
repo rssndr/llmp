@@ -96,6 +96,16 @@ rest of the file is still read.
 | `error` | string or `null` | `null`, or one of `upstream_unreachable`, `upstream_reset`, `client_disconnected`, `timeout`, `body_too_large`. With an error, `response` may be missing or partly filled. |
 | `tokens` | object or `null` | Token counts added after the capture by `llmp analyze --tokenize` (see below). `null` in a fresh recording. |
 
+`error` values:
+
+| Value | Meaning |
+|---|---|
+| `upstream_unreachable` | The proxy could not connect to the server. `response` is `null`. |
+| `timeout` | Connecting to the server took more than 10 s. `response` is `null`. |
+| `upstream_reset` | The server closed the connection or failed before the response ended. `response` is `null` if no response head arrived, otherwise it holds what arrived. |
+| `client_disconnected` | The client went away before it had the whole response. |
+| `body_too_large` | The request body was larger than the recording limit. It was forwarded unchanged, but not stored: `body`, `body_text` and `digest` are `null`. |
+
 ### Request
 
 | Field | Type | Rule |

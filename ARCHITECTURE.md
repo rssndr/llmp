@@ -96,7 +96,10 @@ pub mod proxy {
     }
     pub trait Sink: Send + Sync + 'static { fn record(&self, record: Record); }
     pub struct JsonlSink;
-    impl JsonlSink { pub fn create(path: &Path) -> io::Result<JsonlSink>; }
+    impl JsonlSink {
+        pub fn create(path: &Path) -> io::Result<JsonlSink>;
+        pub fn close(self) -> io::Result<u64>;
+    }
     impl<F: Fn(Record) + Send + Sync + 'static> Sink for F {}
     impl Sink for std::sync::mpsc::Sender<Record> {}
     pub async fn serve(config: ProxyConfig, sink: impl Sink,
@@ -115,6 +118,9 @@ impl Report { pub fn summary(&self) -> String; }
 - `server` is a base URL string such as `http://127.0.0.1:8080`, so the
   crate needs no URL type.
 - `summary` is public because the CLI is a separate binary target.
+- `JsonlSink::create` appends to the file. `close` writes out the queue
+  and returns the number of records written, or the first write error.
+  Dropping the sink also writes out the queue, but loses the error.
 - `analyze` sees records, not lines, so `coverage.bad_lines` is 0 in its
   result. A caller that read the records with `read_jsonl` sets it from
   `ReadResult::bad_lines`.
@@ -173,7 +179,7 @@ file out of `id` order, so readers must sort by `id`.
 | `stream` | `"sse"`, `"ndjson"` or `null`. A streamed response is merged into a single object in `body` (section 6.3). |
 | `chunks` / `bad_chunks` | Stream events, and those that didn't parse during the merge. `null` when not streamed. |
 | `truncated` | `true` when the body was longer than `max_body_bytes`. The client still received the whole body. |
-| `error` | `null`, or one of `upstream_unreachable`, `upstream_reset`, `client_disconnected`, `timeout`, `body_too_large`. `response` may be partly filled. |
+| `error` | `null`, or one of `upstream_unreachable`, `upstream_reset`, `client_disconnected`, `timeout`, `body_too_large`. `response` may be partly filled. See section 11 for when each is set. |
 | `tokens` | `null`, or counts written by `tokenize::enrich`, keyed by message hash and tool hash (section 12). |
 
 ### Digest mode
@@ -591,8 +597,12 @@ llmp --version
 ## 11. Proxy design
 
 - tokio + hyper 1.x, HTTP/1.1, one task per connection, keep-alive
-  supported. The upstream client uses hyper's client with a
-  per-connection pool.
+  supported. Each client connection gets its own upstream connection
+  (hyper's low-level `client::conn::http1`), opened on its first
+  request and reused while both stay open. When a reused upstream
+  connection turns out to be closed before the request was written, the
+  proxy reconnects and sends it once more; a request that may have
+  reached the server is never sent twice.
 - **The request body is read fully**, then forwarded unchanged. Local
   chat bodies are at most a few MB.
 - **The response is streamed to the client as it arrives**, chunk by
@@ -602,12 +612,38 @@ llmp --version
   bytes and status go through unchanged.
 - **The record is emitted when the exchange ends:** on body end, error
   or client disconnect. A failure still produces a record with `error`
-  set.
-- **The sink is called off the forwarding path.** `JsonlSink` writes
-  from a dedicated task through a bounded channel. A record is sent only
-  after the client has its whole response. When the channel is full, the
-  send waits instead of dropping the record: the wait can delay the next
-  request on that connection, but never a response already under way.
+  set:
+
+  | `error` | When | Client gets |
+  |---|---|---|
+  | `upstream_unreachable` | connecting to upstream failed | `502`, empty body |
+  | `timeout` | connecting took more than 10 s | `502`, empty body |
+  | `upstream_reset` | upstream closed or failed before or during the response | `502` before the response head; a cut-off body after it |
+  | `client_disconnected` | the client went away before it had the whole response | — |
+  | `body_too_large` | the request body was over `max_body_bytes`: it is still forwarded, but not stored (`body_bytes` says how big it was) | the upstream response |
+
+  There is no timeout on a response: a long prefill is normal, and the
+  client decides how long to wait.
+- **Bodies are stored after the exchange**, off the connection task:
+  JSON is parsed, streams are merged (6.3, via
+  `normalize::merge_stream`), and digest mode is applied. A body with a
+  stream content type that yields no event is kept as `body_text`.
+  `text/event-stream` is SSE; a content type containing `ndjson` is
+  NDJSON.
+- **The sink is called off the forwarding path,** on tokio's blocking
+  pool, so a slow sink never stalls a connection task. `JsonlSink`
+  writes from a dedicated thread through a bounded channel (1024
+  records) and flushes after each record. A record is sent only after
+  the client has its whole response. When the channel is full, the send
+  waits instead of dropping the record: the next request on the same
+  connection waits until the previous record has been handed to the
+  sink, but a response already under way never waits.
+- **Shutdown** stops accepting, closes idle connections, and waits for
+  the exchanges under way to end and for their records to reach the
+  sink. `serve` returns only then. `serve_blocking` shuts down on
+  Ctrl+C.
+- **Ids:** `id` is taken when the request arrives, so ids follow arrival
+  order. `conn` counts accepted connections from 1.
 
 ## 12. Token enrichment (`tokenize`)
 
@@ -662,7 +698,7 @@ defines without a note in this file.
 |---|---|---|---|---|
 | W0 | Skeleton and types | `Cargo.toml`, `lib.rs`, `record.rs`, `measured.rs`, `hash.rs`, all type definitions of sections 4–10 with `todo!()` bodies, `docs/format.md` | — | builds for all feature sets; JSONL round-trip test passes |
 | W1 | Proxy | `proxy.rs`, CLI `proxy` | W0 | the proxy tests in section 13 pass; a real client works through it |
-| W2 | Normalization | `normalize/*` | W0 | the section 6 tables are covered by unit tests; SSE and NDJSON merge tests pass |
+| W2 | Normalization | `normalize/*` | W0 | the section 6 tables are covered by unit tests; SSE and NDJSON merge tests pass (the merges were done in W1, which needed them) |
 | W3 | Table | `table.rs` | W0 | the section 7 rules are covered by unit tests on synthetic `Exchange`s |
 | W4 | Findings, report, CLI analyze | `findings.rs`, `report.rs`, CLI `analyze` | W0 | `analyze` runs end to end on a synthetic recording |
 | W5 | Tokenize enrichment | `tokenize.rs`, `--tokenize` | W0 | works against llama.cpp; the fallback path is tested |

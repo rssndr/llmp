@@ -106,7 +106,6 @@ pub(crate) fn normalize_all(records: &[Record]) -> Normalized {
 }
 
 #[cfg_attr(not(feature = "net"), allow(dead_code))]
-#[cfg_attr(feature = "net", expect(dead_code))]
 pub(crate) fn merge_stream(kind: StreamKind, raw: &[u8]) -> Merged {
     match kind {
         StreamKind::Sse => openai::merge_sse(raw),

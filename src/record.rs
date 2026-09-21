@@ -185,7 +185,6 @@ pub fn write_jsonl(mut writer: impl Write, record: &Record) -> io::Result<()> {
 }
 
 #[cfg_attr(not(feature = "net"), allow(dead_code))]
-#[cfg_attr(all(feature = "net", not(test)), expect(dead_code))]
 pub(crate) fn apply_digest(record: &mut Record) {
     let api = normalize::detect_api(&record.request.path);
     let request = &mut record.request;
@@ -206,7 +205,6 @@ pub(crate) fn apply_digest(record: &mut Record) {
     }
 }
 
-#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) fn request_digest(api: Api, body: &Value) -> Option<RequestDigest> {
     let messages = body.get("messages")?.as_array()?;
     let tools: &[Value] = body
@@ -228,7 +226,6 @@ pub(crate) fn request_digest(api: Api, body: &Value) -> Option<RequestDigest> {
     })
 }
 
-#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) fn response_digest(body: &Value) -> ResponseDigest {
     let usage = body
         .as_object()
@@ -281,7 +278,6 @@ pub(crate) fn message_digest(message: &Value) -> MessageDigest {
     }
 }
 
-#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) fn message_text(message: &Value) -> String {
     let mut text = content_text(message.get("content"));
     if let Some(calls) = raw_tool_calls(message) {
