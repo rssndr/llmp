@@ -1,0 +1,489 @@
+{
+  "v": 1,
+  "window": {
+    "start_ms": 1789988940067,
+    "end_ms": 1789988955452,
+    "days": 0.00017806712962962964
+  },
+  "coverage": {
+    "records": 9,
+    "analysed": 7,
+    "skipped": {
+      "not_chat": 1,
+      "error": 0,
+      "non_2xx": 1,
+      "unparsed": 0
+    },
+    "paths": {
+      "/v1/models": 1
+    },
+    "bad_lines": 0,
+    "turns": 6,
+    "turns_with_reuse": 0,
+    "turns_with_timing": 4
+  },
+  "servers": [
+    {
+      "api": "openai_chat",
+      "fields": [
+        "prompt_tokens",
+        "completion_tokens"
+      ]
+    }
+  ],
+  "time": {
+    "prefill_ms": {
+      "value": 6230.0,
+      "source": "proxy"
+    },
+    "lost_ms": null,
+    "lost_tokens": 0,
+    "by_cause": {}
+  },
+  "composition": {
+    "system": 1985,
+    "tools": 915,
+    "history": 320,
+    "new_content": 241
+  },
+  "tools": [
+    {
+      "name": "list_dir",
+      "schema_tokens": 49,
+      "offered": 6,
+      "called": 0
+    },
+    {
+      "name": "read_file",
+      "schema_tokens": 48,
+      "offered": 6,
+      "called": 1
+    },
+    {
+      "name": "write_file",
+      "schema_tokens": 58,
+      "offered": 6,
+      "called": 0
+    }
+  ],
+  "findings": [
+    {
+      "kind": "unused_tool",
+      "model": null,
+      "rows": [],
+      "lost_tokens": null,
+      "lost_ms": null,
+      "context_tokens": 58,
+      "confidence": "low",
+      "evidence": {
+        "days": 0.00015733796296296297,
+        "offered": 6,
+        "sessions": 1,
+        "tool": "write_file"
+      }
+    },
+    {
+      "kind": "unused_tool",
+      "model": null,
+      "rows": [],
+      "lost_tokens": null,
+      "lost_ms": null,
+      "context_tokens": 49,
+      "confidence": "low",
+      "evidence": {
+        "days": 0.00015733796296296297,
+        "offered": 6,
+        "sessions": 1,
+        "tool": "list_dir"
+      }
+    },
+    {
+      "kind": "side_call_on_conversation_model",
+      "model": "llmp-gemma",
+      "rows": [
+        3
+      ],
+      "lost_tokens": null,
+      "lost_ms": null,
+      "context_tokens": null,
+      "confidence": "low",
+      "evidence": {
+        "shapes": {
+          "structured": 1
+        },
+        "side_calls": 1,
+        "turns_after_side_calls": 1
+      }
+    }
+  ],
+  "rows": [
+    {
+      "id": 1,
+      "api": "openai_chat",
+      "model": "llmp-gemma",
+      "t_start_ms": 1789988940067,
+      "kind": "turn",
+      "side_call_shape": null,
+      "session": 1,
+      "turn": 1,
+      "counts": {
+        "prompt_tokens": null,
+        "completion_tokens": null,
+        "reused_tokens": null,
+        "evaluated_tokens": null,
+        "prefill_ms": {
+          "value": 385.0,
+          "source": "proxy"
+        },
+        "decode_ms": null,
+        "load_ms": null
+      },
+      "composition": {
+        "system": {
+          "value": 332,
+          "source": "estimate"
+        },
+        "tools": {
+          "value": 155,
+          "source": "estimate"
+        },
+        "history": {
+          "value": 0,
+          "source": "estimate"
+        },
+        "new_content": {
+          "value": 12,
+          "source": "estimate"
+        }
+      },
+      "prefix_tokens": null,
+      "break_cause": null,
+      "compaction": false,
+      "predicted_reuse": null,
+      "observed_reuse": null,
+      "cause": null,
+      "lost_client": null,
+      "lost_external": null,
+      "side_calls_between": [],
+      "other_domains_between": [],
+      "loss_measured": false
+    },
+    {
+      "id": 2,
+      "api": "openai_chat",
+      "model": "llmp-gemma",
+      "t_start_ms": 1789988940971,
+      "kind": "turn",
+      "side_call_shape": null,
+      "session": 1,
+      "turn": 2,
+      "counts": {
+        "prompt_tokens": {
+          "value": 525,
+          "source": "server"
+        },
+        "completion_tokens": {
+          "value": 160,
+          "source": "server"
+        },
+        "reused_tokens": null,
+        "evaluated_tokens": null,
+        "prefill_ms": null,
+        "decode_ms": null,
+        "load_ms": null
+      },
+      "composition": {
+        "system": {
+          "value": 309,
+          "source": "estimate"
+        },
+        "tools": {
+          "value": 144,
+          "source": "estimate"
+        },
+        "history": {
+          "value": 11,
+          "source": "estimate"
+        },
+        "new_content": {
+          "value": 61,
+          "source": "estimate"
+        }
+      },
+      "prefix_tokens": 464,
+      "break_cause": null,
+      "compaction": false,
+      "predicted_reuse": null,
+      "observed_reuse": null,
+      "cause": null,
+      "lost_client": null,
+      "lost_external": null,
+      "side_calls_between": [],
+      "other_domains_between": [],
+      "loss_measured": false
+    },
+    {
+      "id": 3,
+      "api": "openai_chat",
+      "model": "llmp-gemma",
+      "t_start_ms": 1789988942756,
+      "kind": "side_call",
+      "side_call_shape": "structured",
+      "session": 1,
+      "turn": null,
+      "counts": {
+        "prompt_tokens": {
+          "value": 41,
+          "source": "server"
+        },
+        "completion_tokens": {
+          "value": 12,
+          "source": "server"
+        },
+        "reused_tokens": null,
+        "evaluated_tokens": null,
+        "prefill_ms": null,
+        "decode_ms": null,
+        "load_ms": null
+      },
+      "composition": {
+        "system": {
+          "value": 21,
+          "source": "estimate"
+        },
+        "tools": {
+          "value": 0,
+          "source": "estimate"
+        },
+        "history": {
+          "value": 0,
+          "source": "estimate"
+        },
+        "new_content": {
+          "value": 21,
+          "source": "estimate"
+        }
+      },
+      "prefix_tokens": null,
+      "break_cause": null,
+      "compaction": false,
+      "predicted_reuse": null,
+      "observed_reuse": null,
+      "cause": null,
+      "lost_client": null,
+      "lost_external": null,
+      "side_calls_between": [],
+      "other_domains_between": [],
+      "loss_measured": false
+    },
+    {
+      "id": 4,
+      "api": "openai_chat",
+      "model": "llmp-gemma",
+      "t_start_ms": 1789988943298,
+      "kind": "turn",
+      "side_call_shape": null,
+      "session": 1,
+      "turn": 3,
+      "counts": {
+        "prompt_tokens": null,
+        "completion_tokens": null,
+        "reused_tokens": null,
+        "evaluated_tokens": null,
+        "prefill_ms": {
+          "value": 491.0,
+          "source": "proxy"
+        },
+        "decode_ms": null,
+        "load_ms": null
+      },
+      "composition": {
+        "system": {
+          "value": 332,
+          "source": "estimate"
+        },
+        "tools": {
+          "value": 155,
+          "source": "estimate"
+        },
+        "history": {
+          "value": 77,
+          "source": "estimate"
+        },
+        "new_content": {
+          "value": 26,
+          "source": "estimate"
+        }
+      },
+      "prefix_tokens": 564,
+      "break_cause": null,
+      "compaction": false,
+      "predicted_reuse": null,
+      "observed_reuse": null,
+      "cause": null,
+      "lost_client": null,
+      "lost_external": null,
+      "side_calls_between": [
+        3
+      ],
+      "other_domains_between": [],
+      "loss_measured": false
+    },
+    {
+      "id": 5,
+      "api": "openai_chat",
+      "model": "llmp-gemma",
+      "t_start_ms": 1789988945355,
+      "kind": "turn",
+      "side_call_shape": null,
+      "session": 1,
+      "turn": 4,
+      "counts": {
+        "prompt_tokens": null,
+        "completion_tokens": null,
+        "reused_tokens": null,
+        "evaluated_tokens": null,
+        "prefill_ms": {
+          "value": 4883.0,
+          "source": "proxy"
+        },
+        "decode_ms": null,
+        "load_ms": null
+      },
+      "composition": {
+        "system": {
+          "value": 333,
+          "source": "estimate"
+        },
+        "tools": {
+          "value": 155,
+          "source": "estimate"
+        },
+        "history": {
+          "value": 0,
+          "source": "estimate"
+        },
+        "new_content": {
+          "value": 114,
+          "source": "estimate"
+        }
+      },
+      "prefix_tokens": 0,
+      "break_cause": "system_changed",
+      "compaction": false,
+      "predicted_reuse": null,
+      "observed_reuse": null,
+      "cause": null,
+      "lost_client": null,
+      "lost_external": null,
+      "side_calls_between": [],
+      "other_domains_between": [],
+      "loss_measured": false
+    },
+    {
+      "id": 6,
+      "api": "openai_chat",
+      "model": "llmp-gemma",
+      "t_start_ms": 1789988951899,
+      "kind": "turn",
+      "side_call_shape": null,
+      "session": 1,
+      "turn": 5,
+      "counts": {
+        "prompt_tokens": {
+          "value": 595,
+          "source": "server"
+        },
+        "completion_tokens": {
+          "value": 160,
+          "source": "server"
+        },
+        "reused_tokens": null,
+        "evaluated_tokens": null,
+        "prefill_ms": null,
+        "decode_ms": null,
+        "load_ms": null
+      },
+      "composition": {
+        "system": {
+          "value": 325,
+          "source": "estimate"
+        },
+        "tools": {
+          "value": 151,
+          "source": "estimate"
+        },
+        "history": {
+          "value": 111,
+          "source": "estimate"
+        },
+        "new_content": {
+          "value": 7,
+          "source": "estimate"
+        }
+      },
+      "prefix_tokens": 588,
+      "break_cause": null,
+      "compaction": false,
+      "predicted_reuse": null,
+      "observed_reuse": null,
+      "cause": null,
+      "lost_client": null,
+      "lost_external": null,
+      "side_calls_between": [],
+      "other_domains_between": [],
+      "loss_measured": false
+    },
+    {
+      "id": 7,
+      "api": "openai_chat",
+      "model": "llmp-gemma",
+      "t_start_ms": 1789988953661,
+      "kind": "turn",
+      "side_call_shape": null,
+      "session": 1,
+      "turn": 6,
+      "counts": {
+        "prompt_tokens": null,
+        "completion_tokens": null,
+        "reused_tokens": null,
+        "evaluated_tokens": null,
+        "prefill_ms": {
+          "value": 471.0,
+          "source": "proxy"
+        },
+        "decode_ms": null,
+        "load_ms": null
+      },
+      "composition": {
+        "system": {
+          "value": 333,
+          "source": "estimate"
+        },
+        "tools": {
+          "value": 155,
+          "source": "estimate"
+        },
+        "history": {
+          "value": 121,
+          "source": "estimate"
+        },
+        "new_content": {
+          "value": 0,
+          "source": "estimate"
+        }
+      },
+      "prefix_tokens": 609,
+      "break_cause": null,
+      "compaction": false,
+      "predicted_reuse": null,
+      "observed_reuse": null,
+      "cause": null,
+      "lost_client": null,
+      "lost_external": null,
+      "side_calls_between": [],
+      "other_domains_between": [],
+      "loss_measured": false
+    }
+  ]
+}

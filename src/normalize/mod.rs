@@ -102,11 +102,6 @@ pub(crate) fn detect_api(path: &str) -> Api {
     }
 }
 
-pub(super) struct ServerCounts {
-    pub counts: Counts,
-    pub prompt_is_evaluated: bool,
-}
-
 pub(crate) fn normalize_all(records: &[Record]) -> Normalized {
     let mut normalized = Normalized::default();
     for record in records {
@@ -220,11 +215,16 @@ fn request_parts(
     Ok((digest, texts))
 }
 
-fn derive(server: ServerCounts, streamed: bool, ttfb_ms: Option<i64>) -> Counts {
-    let mut counts = server.counts;
-    if !server.prompt_is_evaluated
-        && let Some(prompt) = counts.prompt_tokens
+fn derive(mut counts: Counts, streamed: bool, ttfb_ms: Option<i64>) -> Counts {
+    if counts.prompt_tokens.is_none()
+        && let (Some(reused), Some(evaluated)) = (counts.reused_tokens, counts.evaluated_tokens)
     {
+        counts.prompt_tokens = Some(Measured {
+            value: reused.value.saturating_add(evaluated.value),
+            source: reused.source.max(evaluated.source),
+        });
+    }
+    if let Some(prompt) = counts.prompt_tokens {
         match (counts.reused_tokens, counts.evaluated_tokens) {
             (Some(reused), None) => {
                 counts.evaluated_tokens = Some(Measured {
@@ -459,6 +459,42 @@ mod tests {
     }
 
     #[test]
+    fn streamed_llama_cpp_without_usage_derives_the_totals_from_timings() {
+        let response = json!({
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"}}],
+            "timings": {"cache_n": 605, "prompt_n": 16, "prompt_ms": 35.2, "predicted_n": 160, "predicted_ms": 1331.9}
+        });
+        let counts = exchange(&record(
+            "/v1/chat/completions",
+            chat_body(),
+            response,
+            Some(StreamKind::Sse),
+        ))
+        .counts;
+        assert_eq!(counts.prompt_tokens, server(621));
+        assert_eq!(counts.completion_tokens, server(160));
+        assert_eq!(
+            (counts.reused_tokens, counts.evaluated_tokens),
+            (server(605), server(16))
+        );
+    }
+
+    #[test]
+    fn usage_wins_over_timings_for_totals() {
+        let counts = exchange(&record(
+            "/v1/chat/completions",
+            chat_body(),
+            llama_cpp_response(),
+            None,
+        ))
+        .counts;
+        assert_eq!(
+            (counts.prompt_tokens, counts.completion_tokens),
+            (server(25), server(4))
+        );
+    }
+
+    #[test]
     fn reused_is_derived_from_evaluated() {
         let response =
             json!({"choices": [], "usage": {"prompt_tokens": 30}, "timings": {"prompt_n": 12}});
@@ -502,7 +538,7 @@ mod tests {
                 prompt_tokens: server(12),
                 completion_tokens: server(3),
                 reused_tokens: None,
-                evaluated_tokens: server(12),
+                evaluated_tokens: None,
                 prefill_ms: server(3.5),
                 decode_ms: server(9.0),
                 load_ms: server(0.25),

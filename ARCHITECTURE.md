@@ -57,7 +57,7 @@ llmp/
 
 | Feature | Enables | Dependencies |
 |---|---|---|
-| (none) | `analyze`, record I/O, normalization | `serde`, `serde_json` |
+| (none) | `analyze`, record I/O, normalization | `serde`, `serde_json` (with `float_roundtrip`, so reading a recording or report back gives exactly the numbers written) |
 | `net` | `proxy`, `tokenize` | `tokio`, `hyper` 1.x, `hyper-util`, `http-body-util`, `bytes` |
 | `cli` (default) | the `llmp` binary | `net` |
 
@@ -308,35 +308,43 @@ the path and `SkipReason` of every record that got no exchange) and
 
 | Counts field | llama.cpp (`/v1/chat/completions`) | vLLM / LM Studio (OpenAI-compatible) | Ollama `/api/chat` | Ollama OpenAI-compatible |
 |---|---|---|---|---|
-| `prompt_tokens` | `usage.prompt_tokens` | `usage.prompt_tokens` | `prompt_eval_count` ⚠ | `usage.prompt_tokens` |
-| `completion_tokens` | `usage.completion_tokens` | `usage.completion_tokens` | `eval_count` | `usage.completion_tokens` |
+| `prompt_tokens` | `usage.prompt_tokens`, else derived (rule 0) | `usage.prompt_tokens` | `prompt_eval_count` | `usage.prompt_tokens` (absent in streams) |
+| `completion_tokens` | `usage.completion_tokens`, else `timings.predicted_n` | `usage.completion_tokens` | `eval_count` | `usage.completion_tokens` (absent in streams) |
 | `reused_tokens` | `timings.cache_n` | `usage.prompt_tokens_details.cached_tokens` ⚠ | — | — |
-| `evaluated_tokens` | `timings.prompt_n` | derived | `prompt_eval_count` ⚠ | — |
-| `prefill_ms` | `timings.prompt_ms` | proxy TTFT ⚠ | `prompt_eval_duration` / 1e6 | proxy TTFT ⚠ |
+| `evaluated_tokens` | `timings.prompt_n` | derived | — | — |
+| `prefill_ms` | `timings.prompt_ms` | proxy TTFT ⚠ | `prompt_eval_duration` / 1e6 | proxy TTFT (streams only) |
 | `decode_ms` | `timings.predicted_ms` | — | `eval_duration` / 1e6 | — |
 | `load_ms` | — | — | `load_duration` / 1e6 | — |
 
-⚠ marks a mapping that must be verified with a real recording from that
-server before v1 ships (work package W6). The table is a hypothesis
-until then. The llama.cpp column was checked against a real recording
-(llama.cpp b10015, during W1).
+The llama.cpp and Ollama columns are verified against the real
+recordings in `tests/fixtures` (llama.cpp b10015, Ollama 0.32.14), in
+W6. What they showed, against the first version of this table:
 
-The API decides which mapping applies, not the server: every
-`/v1/chat/completions` response is read with one mapping, where each
-field is taken when present. So `reused_tokens` is `timings.cache_n`
-when there is one, otherwise `usage.prompt_tokens_details.cached_tokens`.
-llama.cpp reports both, and they agreed in the real recording. The
-llama.cpp `timings` fields win because they come with `prompt_n` and
-`prompt_ms`. Durations in Ollama's native API are in nanoseconds.
+- **llama.cpp streams carry no `usage`** unless the client asks for
+  `stream_options.include_usage`, which most don't. `timings` is still
+  there, so the prompt total is derived (rule 0) and the completion
+  count comes from `timings.predicted_n`.
+- **Ollama's `prompt_eval_count` is the whole prompt**, cached or not:
+  two identical requests both reported 459 while the prefill time fell
+  from 125 ms to 22 ms. It is `prompt_tokens`, not `evaluated_tokens`;
+  Ollama reports neither reused nor evaluated tokens, so no loss can be
+  measured on Ollama (its prefill time is still reported). Older Ollama
+  versions may have counted differently.
+- **Ollama's OpenAI-compatible API** has no `prompt_tokens_details` and
+  no `usage` in streams.
+
+⚠ marks the vLLM / LM Studio column, which is still unverified: neither
+server could be installed on the maintainer's machine. The README lists
+them as unverified.
 
 Derivation rules, applied in this order:
 
+0. If `prompt_tokens` is unknown and both `reused` and `evaluated` are
+   known, `prompt = reused + evaluated`, with the weaker of their
+   sources. (A llama.cpp stream without `usage`.)
 1. If exactly one of `reused` / `evaluated` is known, and so is
    `prompt_tokens`, derive the other as `prompt − known` (never below
-   0). The derived value takes the same source. **Not for Ollama
-   `/api/chat`:** there `prompt_tokens` and `evaluated_tokens` are the
-   same field, so the rule would always give `reused = 0`, a zero that
-   was never measured. `reused_tokens` stays `null` there.
+   0). The derived value takes the same source.
 2. **Proxy TTFT** (`t_first_byte_ms − t_start_ms`) is used as
    `prefill_ms` only when the response was streamed and the server gave
    no prefill time. Its source is `proxy`. It includes queueing, so it
@@ -442,7 +450,11 @@ For each link (prev, cur):
   `break_cause = tools_changed`.
 - Otherwise, walk the messages by index while their hashes are equal,
   and sum the weights: this is `prefix_tokens`. Add the tool block's
-  weight.
+  weight, but only when at least the first message matched: chat
+  templates render the tools inside or after the leading system
+  message, so when that message changed the tools are not reusable
+  either. (Found in W6: without this, a changed system prompt charged
+  the tool block to the server as `server_empty`.)
 - `break_cause`:
   - the walk stops inside the overlap: `system_changed` if that message
     is a system message, otherwise `history_rewritten`
@@ -799,20 +811,26 @@ written back to the recording.
 
 - **Unit tests** per module, including the rule tables in sections 6–8,
   each with the edge cases named there.
-- **Invariant tests** over every fixture:
+- **Invariant tests** over every fixture (`tests/fixtures.rs`):
   - every row has `lost ≤ evaluated`
-  - no `NaN`
-  - an unmeasured value is `null`
-  - a stream merges to the same `Counts` as the non-streamed response
-    for the same request
+  - every number is finite, and there is no `-0.0`
+  - a row with `loss_measured` has every counter the loss needs, and a
+    row without it has no loss
+  - a stream merges to the same `prompt_tokens` and
+    `completion_tokens` as the non-streamed response for the same
+    request, where both are known, and to an object with the same keys
+  - the full and digest recordings of the same traffic give the same
+    rows, apart from the size of client losses (digest mode estimates
+    an edited message's unchanged share from `head`/`tail`)
 - **Fixtures** are real recordings made with `llmp proxy`, in
-  `tests/fixtures/<server>/`: llama.cpp, Ollama (both APIs), LM Studio,
-  vLLM. Each directory has a `README.md` giving the server version, the
-  model and how it was produced. Every recording goes through a
-  redaction script before it is committed.
-- **Golden tests**: `analyze(fixture)` compared with a checked-in
-  `*.report.json`. A change to a golden file must be explained in the
-  commit.
+  `tests/fixtures/<server>/`, played by `tests/fixtures/drive.py` (see
+  its README). Each directory has a `README.md` giving the server
+  version, the model and what the recording shows. Every recording goes
+  through `tests/fixtures/redact.py` before it is committed.
+- **Golden tests**: `analyze(fixture)` compared, as text, with a
+  checked-in `*.report.json`. `LLMP_UPDATE_GOLDEN=1 cargo test --test
+  fixtures` rewrites them. A change to a golden file must be explained
+  in the commit.
 - **Proxy tests** against an in-process fake upstream: streamed,
   non-streamed, chunked, keep-alive with several requests, upstream down,
   client disconnect mid-stream.
@@ -839,7 +857,7 @@ defines without a note in this file.
 | W3 | Table | `table.rs` | W0 | the section 7 rules are covered by unit tests on synthetic `Exchange`s |
 | W4 | Findings, report, CLI analyze | `findings.rs`, `report.rs`, CLI `analyze` | W0 | `analyze` runs end to end on a synthetic recording |
 | W5 | Tokenize enrichment | `tokenize.rs`, `--tokenize` | W0 | works against llama.cpp; the fallback path is tested |
-| W6 | Real fixtures and golden tests | `tests/fixtures`, golden tests; corrections to the section 6.4 table | W1, W2, W3, W4 | one fixture per server; every ⚠ in 6.4 resolved |
+| W6 | Real fixtures and golden tests | `tests/fixtures`, golden tests; corrections to the section 6.4 table | W1, W2, W3, W4 | one fixture per server; every ⚠ in 6.4 resolved (done for llama.cpp and Ollama; vLLM and LM Studio could not be installed and stay ⚠) |
 | W7 | README | `README.md` | W4 | install, the two commands, the library example, a link to `docs/format.md` |
 
 W1–W5 are parallel. W6 needs real servers: llama.cpp is available on

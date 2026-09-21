@@ -1,21 +1,18 @@
 use serde_json::{Map, Value};
 
-use super::{Counts, Merged, ServerCounts, server_ms, server_tokens};
+use super::{Counts, Merged, server_ms, server_tokens};
 
 const NANOS_PER_MS: f64 = 1e6;
 
-pub(super) fn counts(fields: &Value) -> ServerCounts {
-    ServerCounts {
-        counts: Counts {
-            prompt_tokens: server_tokens(fields, "/prompt_eval_count"),
-            completion_tokens: server_tokens(fields, "/eval_count"),
-            reused_tokens: None,
-            evaluated_tokens: server_tokens(fields, "/prompt_eval_count"),
-            prefill_ms: server_ms(fields, "/prompt_eval_duration", NANOS_PER_MS),
-            decode_ms: server_ms(fields, "/eval_duration", NANOS_PER_MS),
-            load_ms: server_ms(fields, "/load_duration", NANOS_PER_MS),
-        },
-        prompt_is_evaluated: true,
+pub(super) fn counts(fields: &Value) -> Counts {
+    Counts {
+        prompt_tokens: server_tokens(fields, "/prompt_eval_count"),
+        completion_tokens: server_tokens(fields, "/eval_count"),
+        reused_tokens: None,
+        evaluated_tokens: None,
+        prefill_ms: server_ms(fields, "/prompt_eval_duration", NANOS_PER_MS),
+        decode_ms: server_ms(fields, "/eval_duration", NANOS_PER_MS),
+        load_ms: server_ms(fields, "/load_duration", NANOS_PER_MS),
     }
 }
 

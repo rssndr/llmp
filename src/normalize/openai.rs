@@ -2,21 +2,19 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value, json};
 
-use super::{Counts, Merged, ServerCounts, server_ms, server_tokens};
+use super::{Counts, Merged, server_ms, server_tokens};
 
-pub(super) fn counts(fields: &Value) -> ServerCounts {
-    ServerCounts {
-        counts: Counts {
-            prompt_tokens: server_tokens(fields, "/usage/prompt_tokens"),
-            completion_tokens: server_tokens(fields, "/usage/completion_tokens"),
-            reused_tokens: server_tokens(fields, "/timings/cache_n")
-                .or_else(|| server_tokens(fields, "/usage/prompt_tokens_details/cached_tokens")),
-            evaluated_tokens: server_tokens(fields, "/timings/prompt_n"),
-            prefill_ms: server_ms(fields, "/timings/prompt_ms", 1.0),
-            decode_ms: server_ms(fields, "/timings/predicted_ms", 1.0),
-            load_ms: None,
-        },
-        prompt_is_evaluated: false,
+pub(super) fn counts(fields: &Value) -> Counts {
+    Counts {
+        prompt_tokens: server_tokens(fields, "/usage/prompt_tokens"),
+        completion_tokens: server_tokens(fields, "/usage/completion_tokens")
+            .or_else(|| server_tokens(fields, "/timings/predicted_n")),
+        reused_tokens: server_tokens(fields, "/timings/cache_n")
+            .or_else(|| server_tokens(fields, "/usage/prompt_tokens_details/cached_tokens")),
+        evaluated_tokens: server_tokens(fields, "/timings/prompt_n"),
+        prefill_ms: server_ms(fields, "/timings/prompt_ms", 1.0),
+        decode_ms: server_ms(fields, "/timings/predicted_ms", 1.0),
+        load_ms: None,
     }
 }
 

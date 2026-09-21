@@ -1,0 +1,567 @@
+{
+  "v": 1,
+  "window": {
+    "start_ms": 1789988929769,
+    "end_ms": 1789988938985,
+    "days": 0.00010666666666666667
+  },
+  "coverage": {
+    "records": 9,
+    "analysed": 7,
+    "skipped": {
+      "not_chat": 1,
+      "error": 0,
+      "non_2xx": 1,
+      "unparsed": 0
+    },
+    "paths": {
+      "/api/tags": 1
+    },
+    "bad_lines": 0,
+    "turns": 6,
+    "turns_with_reuse": 0,
+    "turns_with_timing": 6
+  },
+  "servers": [
+    {
+      "api": "ollama_chat",
+      "fields": [
+        "prompt_tokens",
+        "completion_tokens",
+        "prefill_ms",
+        "decode_ms",
+        "load_ms"
+      ]
+    }
+  ],
+  "time": {
+    "prefill_ms": {
+      "value": 544.254,
+      "source": "server"
+    },
+    "lost_ms": null,
+    "lost_tokens": 0,
+    "by_cause": {}
+  },
+  "composition": {
+    "system": 1895,
+    "tools": 875,
+    "history": 492,
+    "new_content": 367
+  },
+  "tools": [
+    {
+      "name": "list_dir",
+      "schema_tokens": 47,
+      "offered": 6,
+      "called": 0
+    },
+    {
+      "name": "read_file",
+      "schema_tokens": 46,
+      "offered": 6,
+      "called": 1
+    },
+    {
+      "name": "write_file",
+      "schema_tokens": 56,
+      "offered": 6,
+      "called": 0
+    }
+  ],
+  "findings": [
+    {
+      "kind": "unused_tool",
+      "model": null,
+      "rows": [],
+      "lost_tokens": null,
+      "lost_ms": null,
+      "context_tokens": 56,
+      "confidence": "low",
+      "evidence": {
+        "days": 0.00008858796296296296,
+        "offered": 6,
+        "sessions": 1,
+        "tool": "write_file"
+      }
+    },
+    {
+      "kind": "unused_tool",
+      "model": null,
+      "rows": [],
+      "lost_tokens": null,
+      "lost_ms": null,
+      "context_tokens": 47,
+      "confidence": "low",
+      "evidence": {
+        "days": 0.00008858796296296296,
+        "offered": 6,
+        "sessions": 1,
+        "tool": "list_dir"
+      }
+    },
+    {
+      "kind": "side_call_on_conversation_model",
+      "model": "llmp-gemma",
+      "rows": [
+        3
+      ],
+      "lost_tokens": null,
+      "lost_ms": null,
+      "context_tokens": null,
+      "confidence": "low",
+      "evidence": {
+        "shapes": {
+          "structured": 1
+        },
+        "side_calls": 1,
+        "turns_after_side_calls": 1
+      }
+    }
+  ],
+  "rows": [
+    {
+      "id": 1,
+      "api": "ollama_chat",
+      "model": "llmp-gemma",
+      "t_start_ms": 1789988929769,
+      "kind": "turn",
+      "side_call_shape": null,
+      "session": 1,
+      "turn": 1,
+      "counts": {
+        "prompt_tokens": {
+          "value": 441,
+          "source": "server"
+        },
+        "completion_tokens": {
+          "value": 19,
+          "source": "server"
+        },
+        "reused_tokens": null,
+        "evaluated_tokens": null,
+        "prefill_ms": {
+          "value": 27.563,
+          "source": "server"
+        },
+        "decode_ms": {
+          "value": 166.874,
+          "source": "server"
+        },
+        "load_ms": {
+          "value": 328.122499,
+          "source": "server"
+        }
+      },
+      "composition": {
+        "system": {
+          "value": 293,
+          "source": "estimate"
+        },
+        "tools": {
+          "value": 137,
+          "source": "estimate"
+        },
+        "history": {
+          "value": 0,
+          "source": "estimate"
+        },
+        "new_content": {
+          "value": 11,
+          "source": "estimate"
+        }
+      },
+      "prefix_tokens": null,
+      "break_cause": null,
+      "compaction": false,
+      "predicted_reuse": null,
+      "observed_reuse": null,
+      "cause": null,
+      "lost_client": null,
+      "lost_external": null,
+      "side_calls_between": [],
+      "other_domains_between": [],
+      "loss_measured": false
+    },
+    {
+      "id": 2,
+      "api": "ollama_chat",
+      "model": "llmp-gemma",
+      "t_start_ms": 1789988930303,
+      "kind": "turn",
+      "side_call_shape": null,
+      "session": 1,
+      "turn": 2,
+      "counts": {
+        "prompt_tokens": {
+          "value": 523,
+          "source": "server"
+        },
+        "completion_tokens": {
+          "value": 46,
+          "source": "server"
+        },
+        "reused_tokens": null,
+        "evaluated_tokens": null,
+        "prefill_ms": {
+          "value": 44.35,
+          "source": "server"
+        },
+        "decode_ms": {
+          "value": 391.543,
+          "source": "server"
+        },
+        "load_ms": {
+          "value": 328.430848,
+          "source": "server"
+        }
+      },
+      "composition": {
+        "system": {
+          "value": 310,
+          "source": "estimate"
+        },
+        "tools": {
+          "value": 145,
+          "source": "estimate"
+        },
+        "history": {
+          "value": 11,
+          "source": "estimate"
+        },
+        "new_content": {
+          "value": 58,
+          "source": "estimate"
+        }
+      },
+      "prefix_tokens": 465,
+      "break_cause": null,
+      "compaction": false,
+      "predicted_reuse": null,
+      "observed_reuse": null,
+      "cause": null,
+      "lost_client": null,
+      "lost_external": null,
+      "side_calls_between": [],
+      "other_domains_between": [],
+      "loss_measured": false
+    },
+    {
+      "id": 3,
+      "api": "ollama_chat",
+      "model": "llmp-gemma",
+      "t_start_ms": 1789988931074,
+      "kind": "side_call",
+      "side_call_shape": "structured",
+      "session": 1,
+      "turn": null,
+      "counts": {
+        "prompt_tokens": {
+          "value": 39,
+          "source": "server"
+        },
+        "completion_tokens": {
+          "value": 6,
+          "source": "server"
+        },
+        "reused_tokens": null,
+        "evaluated_tokens": null,
+        "prefill_ms": {
+          "value": 19.227,
+          "source": "server"
+        },
+        "decode_ms": {
+          "value": 44.023,
+          "source": "server"
+        },
+        "load_ms": {
+          "value": 407.454111,
+          "source": "server"
+        }
+      },
+      "composition": {
+        "system": {
+          "value": 20,
+          "source": "estimate"
+        },
+        "tools": {
+          "value": 0,
+          "source": "estimate"
+        },
+        "history": {
+          "value": 0,
+          "source": "estimate"
+        },
+        "new_content": {
+          "value": 20,
+          "source": "estimate"
+        }
+      },
+      "prefix_tokens": null,
+      "break_cause": null,
+      "compaction": false,
+      "predicted_reuse": null,
+      "observed_reuse": null,
+      "cause": null,
+      "lost_client": null,
+      "lost_external": null,
+      "side_calls_between": [],
+      "other_domains_between": [],
+      "loss_measured": false
+    },
+    {
+      "id": 4,
+      "api": "ollama_chat",
+      "model": "llmp-gemma",
+      "t_start_ms": 1789988931554,
+      "kind": "turn",
+      "side_call_shape": null,
+      "session": 1,
+      "turn": 3,
+      "counts": {
+        "prompt_tokens": {
+          "value": 587,
+          "source": "server"
+        },
+        "completion_tokens": {
+          "value": 50,
+          "source": "server"
+        },
+        "reused_tokens": null,
+        "evaluated_tokens": null,
+        "prefill_ms": {
+          "value": 35.608,
+          "source": "server"
+        },
+        "decode_ms": {
+          "value": 413.204,
+          "source": "server"
+        },
+        "load_ms": {
+          "value": 420.507991,
+          "source": "server"
+        }
+      },
+      "composition": {
+        "system": {
+          "value": 314,
+          "source": "estimate"
+        },
+        "tools": {
+          "value": 147,
+          "source": "estimate"
+        },
+        "history": {
+          "value": 70,
+          "source": "estimate"
+        },
+        "new_content": {
+          "value": 57,
+          "source": "estimate"
+        }
+      },
+      "prefix_tokens": 530,
+      "break_cause": null,
+      "compaction": false,
+      "predicted_reuse": null,
+      "observed_reuse": null,
+      "cause": null,
+      "lost_client": null,
+      "lost_external": null,
+      "side_calls_between": [
+        3
+      ],
+      "other_domains_between": [],
+      "loss_measured": false
+    },
+    {
+      "id": 5,
+      "api": "ollama_chat",
+      "model": "llmp-gemma",
+      "t_start_ms": 1789988932434,
+      "kind": "turn",
+      "side_call_shape": null,
+      "session": 1,
+      "turn": 4,
+      "counts": {
+        "prompt_tokens": {
+          "value": 654,
+          "source": "server"
+        },
+        "completion_tokens": {
+          "value": 21,
+          "source": "server"
+        },
+        "reused_tokens": null,
+        "evaluated_tokens": null,
+        "prefill_ms": {
+          "value": 141.876,
+          "source": "server"
+        },
+        "decode_ms": {
+          "value": 177.697,
+          "source": "server"
+        },
+        "load_ms": {
+          "value": 404.065474,
+          "source": "server"
+        }
+      },
+      "composition": {
+        "system": {
+          "value": 318,
+          "source": "estimate"
+        },
+        "tools": {
+          "value": 148,
+          "source": "estimate"
+        },
+        "history": {
+          "value": 0,
+          "source": "estimate"
+        },
+        "new_content": {
+          "value": 188,
+          "source": "estimate"
+        }
+      },
+      "prefix_tokens": 0,
+      "break_cause": "system_changed",
+      "compaction": false,
+      "predicted_reuse": null,
+      "observed_reuse": null,
+      "cause": null,
+      "lost_client": null,
+      "lost_external": null,
+      "side_calls_between": [],
+      "other_domains_between": [],
+      "loss_measured": false
+    },
+    {
+      "id": 6,
+      "api": "ollama_chat",
+      "model": "llmp-gemma",
+      "t_start_ms": 1789988933172,
+      "kind": "turn",
+      "side_call_shape": null,
+      "session": 1,
+      "turn": 5,
+      "counts": {
+        "prompt_tokens": {
+          "value": 690,
+          "source": "server"
+        },
+        "completion_tokens": {
+          "value": 27,
+          "source": "server"
+        },
+        "reused_tokens": null,
+        "evaluated_tokens": null,
+        "prefill_ms": {
+          "value": 247.105,
+          "source": "server"
+        },
+        "decode_ms": {
+          "value": 2536.758,
+          "source": "server"
+        },
+        "load_ms": {
+          "value": 1420.632525,
+          "source": "server"
+        }
+      },
+      "composition": {
+        "system": {
+          "value": 320,
+          "source": "estimate"
+        },
+        "tools": {
+          "value": 149,
+          "source": "estimate"
+        },
+        "history": {
+          "value": 189,
+          "source": "estimate"
+        },
+        "new_content": {
+          "value": 33,
+          "source": "estimate"
+        }
+      },
+      "prefix_tokens": 657,
+      "break_cause": null,
+      "compaction": false,
+      "predicted_reuse": null,
+      "observed_reuse": null,
+      "cause": null,
+      "lost_client": null,
+      "lost_external": null,
+      "side_calls_between": [],
+      "other_domains_between": [],
+      "loss_measured": false
+    },
+    {
+      "id": 7,
+      "api": "ollama_chat",
+      "model": "llmp-gemma",
+      "t_start_ms": 1789988937423,
+      "kind": "turn",
+      "side_call_shape": null,
+      "session": 1,
+      "turn": 6,
+      "counts": {
+        "prompt_tokens": {
+          "value": 690,
+          "source": "server"
+        },
+        "completion_tokens": {
+          "value": 27,
+          "source": "server"
+        },
+        "reused_tokens": null,
+        "evaluated_tokens": null,
+        "prefill_ms": {
+          "value": 28.525,
+          "source": "server"
+        },
+        "decode_ms": {
+          "value": 228.745,
+          "source": "server"
+        },
+        "load_ms": {
+          "value": 1292.822484,
+          "source": "server"
+        }
+      },
+      "composition": {
+        "system": {
+          "value": 320,
+          "source": "estimate"
+        },
+        "tools": {
+          "value": 149,
+          "source": "estimate"
+        },
+        "history": {
+          "value": 222,
+          "source": "estimate"
+        },
+        "new_content": {
+          "value": 0,
+          "source": "estimate"
+        }
+      },
+      "prefix_tokens": 690,
+      "break_cause": null,
+      "compaction": false,
+      "predicted_reuse": null,
+      "observed_reuse": null,
+      "cause": null,
+      "lost_client": null,
+      "lost_external": null,
+      "side_calls_between": [],
+      "other_domains_between": [],
+      "loss_measured": false
+    }
+  ]
+}

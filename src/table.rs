@@ -405,9 +405,13 @@ fn link(prev: &Exchange, pw: &Weights, cur: &Exchange, cw: &Weights) -> Link {
     let k = (0..overlap)
         .take_while(|&i| prev.messages[i].hash == cur.messages[i].hash)
         .count();
-    let prefix_tokens = cw.messages[..k]
-        .iter()
-        .fold(cw.tool_block, |sum, w| sum + w);
+    let prefix_tokens = if k == 0 {
+        0.0
+    } else {
+        cw.messages[..k]
+            .iter()
+            .fold(cw.tool_block, |sum, w| sum + w)
+    };
     let break_cause = if k < overlap {
         if prev.messages[k].role == "system" || cur.messages[k].role == "system" {
             Some(BreakCause::SystemChanged)
@@ -1111,6 +1115,33 @@ mod tests {
         assert_eq!(r.break_cause, Some(BreakCause::ToolsChanged));
         assert_eq!(r.prefix_tokens, Some(0));
         assert_eq!(r.composition.history.value, 0);
+    }
+
+    #[test]
+    fn tools_are_not_reusable_when_the_first_message_changed() {
+        let turns = conversation(2);
+        let a = with_tools(ex(1, 0, turns[0].clone()), &[("ls", 50)]);
+        let mut changed = turns[1].clone();
+        changed[0] = sized("system", "other", 1000);
+        let b = with_tools(ex(2, 100, changed.clone()), &[("ls", 50)]);
+        let t = table(&[
+            served(a, 1150, 0, 1150, 1150.0),
+            served(b, 1350, 0, 1350, 1350.0),
+        ]);
+        let r = row(&t, 2);
+        assert_eq!(
+            (r.prefix_tokens, r.break_cause),
+            (Some(0), Some(BreakCause::SystemChanged))
+        );
+        assert_eq!(r.cause, Some(Cause::Structural));
+        assert_eq!(r.lost_client.clone().map(|l| l.tokens), Some(150));
+        assert_eq!(r.lost_external, None);
+
+        let mut edited = turns[1].clone();
+        edited[1] = sized("user", "u0 edited", 100);
+        let c = with_tools(ex(3, 200, edited), &[("ls", 50)]);
+        let t = table(&[with_tools(ex(1, 0, turns[0].clone()), &[("ls", 50)]), c]);
+        assert_eq!(row(&t, 3).prefix_tokens, Some(1050));
     }
 
     #[test]
