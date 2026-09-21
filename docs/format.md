@@ -12,7 +12,9 @@ Rules that hold everywhere:
 - **Numbers keep their source.** Any count or duration that could come
   from more than one place is a *measured value* (below).
 - **Unknown fields are ignored** by readers of the same major version.
-  A change that removes or re-types a field bumps `v`.
+  A change that removes or re-types a field bumps `v`. This format
+  version is separate from the crate's version: it changes only when the
+  files change.
 
 ## Measured values
 
@@ -39,7 +41,7 @@ When a JSON value is hashed, it is first written as **canonical JSON**:
 no whitespace, object keys sorted by their UTF-8 bytes at every depth,
 strings escaped as `serde_json` does, numbers as they were parsed.
 
-## Recording (v1)
+## Recording (format version 1)
 
 JSON Lines, UTF-8, one record per line, `\n` after every line. A record
 is written when its exchange ends, so lines can be out of `id` order:
@@ -230,7 +232,7 @@ enriched. A message is counted from its text (content plus the
 canonical JSON of its tool calls), a tool from its canonical JSON,
 without the chat template's own tokens.
 
-## Report (v1)
+## Report (format version 1)
 
 ```json
 {
@@ -241,7 +243,7 @@ without the chat template's own tokens.
     "skipped": { "not_chat": 0, "error": 0, "non_2xx": 0, "unparsed": 0 },
     "paths": { "/v1/models": 12 },
     "bad_lines": 0,
-    "turns": 0, "turns_with_reuse": 0, "turns_with_timing": 0
+    "turns": 0, "conversations": 0, "turns_with_reuse": 0, "turns_with_timing": 0
   },
   "servers": [ { "api": "openai_chat", "fields": ["reused_tokens", "evaluated_tokens", "prefill_ms"] } ],
   "time": {
@@ -251,7 +253,8 @@ without the chat template's own tokens.
     "by_cause": { "side_call": { "tokens": 0, "ms": { "value": 0, "source": "server" }, "rows": 0 } }
   },
   "composition": { "system": 0, "tools": 0, "history": 0, "new_content": 0 },
-  "tools": [ { "name": "", "schema_tokens": 0, "offered": 0, "called": 0 } ],
+  "clients": [ { "client": "", "user_agent": "", "requests": 0, "conversations": 0, "tools": [] } ],
+  "tools": [ { "client": "", "name": "", "schema_tokens": 0, "offered": 0, "called": 0 } ],
   "findings": [],
   "rows": []
 }
@@ -266,17 +269,38 @@ without the chat template's own tokens.
 | `coverage.paths` | Request count per path that is not a chat API. |
 | `coverage.bad_lines` | Lines of the recording that could not be read. |
 | `coverage.turns*` | Rows of kind `turn`, and how many of them had server reuse counters, and timing. |
+| `coverage.conversations` | Conversations found (see Conversations and clients). |
 | `servers` | Per API seen, the `Counts` fields that server actually reported in this recording. |
 | `time.prefill_ms` | Total prefill time. `null` if nothing was timed. |
 | `time.lost_ms` | Time lost to re-processing. `null` when no turn could be timed. |
 | `time.lost_tokens` | Tokens re-processed that could have been reused. |
 | `time.by_cause` | The loss by cause (see Loss causes). |
 | `composition` | Tokens across all rows, by part of the prompt. |
-| `tools` | Per tool offered: schema size, requests that offered it, calls. |
+| `clients` | Per client, in order of first request: its user-agent (`null` when none was sent), requests, conversations, and the tools it offered. |
+| `tools` | Per client and tool offered: schema size, requests that offered it, calls. |
 | `findings` | See Findings. |
 | `rows` | The per-request table. Every other number in the report is computed from it. |
 
 `api` is `openai_chat`, `ollama_chat` or `other`.
+
+### Conversations and clients
+
+Several agents, subagents or harnesses can share one proxy, so their
+requests interleave. Each turn is linked (`linked_to`) to the earlier
+turn of its own conversation: the one it continues, or failing that the
+one it shares the longest start with, on the same model, with the same
+user-agent, in the same session. A turn that shares only the system
+prompt with an earlier one starts a new conversation
+(`new_conversation: true`): the server could reuse that system prompt,
+but nothing is charged to the client.
+
+A **client** is labelled by its user-agent (`unknown` when none was
+sent). When several tool sets that are not subsets of one another come
+with the same user-agent (two harnesses using the same SDK), each gets
+its own client, `<user-agent> #1`, `#2`…, in order of first request; a
+subagent whose tools are a subset of its parent's stays with it. A
+request without tools under such a shared user-agent keeps the plain
+user-agent as its client, since nothing tells which harness sent it.
 
 ### Row
 
@@ -285,26 +309,30 @@ without the chat template's own tokens.
 | `id` | integer: the record `id` |
 | `api` | string |
 | `model` | string |
+| `client` | string: see Conversations and clients |
 | `t_start_ms` | integer |
 | `kind` | `turn`, `side_call` or `stateless` |
 | `side_call_shape` | `summarise`, `structured`, `oneshot` or `null` |
 | `session` | integer |
-| `turn` | integer or `null` |
+| `conversation` | integer, from 1, or `null` for side-calls and stateless rows |
+| `turn` | integer within the conversation, from 1, or `null` |
 | `counts` | object: `prompt_tokens`, `completion_tokens`, `reused_tokens`, `evaluated_tokens`, `prefill_ms`, `decode_ms`, `load_ms`, each a measured value or `null` |
 | `composition` | object: `system`, `tools`, `history`, `new_content`, each a measured value |
+| `linked_to` | row id of the earlier turn this one was compared with, or `null` |
+| `new_conversation` | boolean: linked only to share a system prompt |
 | `prefix_tokens` | integer or `null` |
 | `break_cause` | `tools_changed`, `system_changed`, `history_rewritten` or `null` |
 | `compaction` | boolean |
 | `predicted_reuse` / `observed_reuse` | number (0–1) or `null` |
-| `cause` | `structural`, `side_call`, `other_model`, `server_reset`, `undetermined` or `null` |
+| `cause` | `structural`, `side_call`, `other_conversation`, `other_model`, `server_reset`, `undetermined` or `null` |
 | `lost_client` / `lost_external` | `{ "cause", "tokens", "ms" }` or `null` |
-| `side_calls_between` / `other_domains_between` | arrays of row ids |
+| `side_calls_between` / `other_conversations_between` / `other_domains_between` | arrays of row ids: same-model side-calls, same-model turns of other conversations, and other models' requests that ran since `linked_to` |
 | `loss_measured` | boolean: every counter the loss needs was known. When `false`, a `null` loss means "not measured"; when `true`, it means nothing was lost. |
 
 ### Loss causes
 
 `lost_client.cause` is a `break_cause`. `lost_external.cause` is
-`side_call`, `other_model`, or, for server-side losses, one of
+`side_call`, `other_conversation`, `other_model`, or, for server-side losses, one of
 `server_empty`, `server_head_only`, `server_rollback`. The same strings
 are the keys of `time.by_cause`.
 
@@ -314,6 +342,7 @@ are the keys of `time.by_cause`.
 {
   "kind": "prefix_break",
   "model": "qwen",
+  "client": "aider/0.86",
   "rows": [3, 5, 9],
   "lost_tokens": 12000,
   "lost_ms": { "value": 8100.0, "source": "server" },
@@ -325,9 +354,10 @@ are the keys of `time.by_cause`.
 
 | `kind` | `evidence` |
 |---|---|
-| `side_call_on_conversation_model` | `shapes` (count per shape), `side_calls`, `turns_after_side_calls` |
+| `side_call_on_conversation_model` | `shapes` (count per shape), `side_calls`, `turns_after_side_calls`, `clients` |
 | `prefix_break` | `break_cause`, `links`, `broken`, `share` |
 | `server_cache_loss` | `kind`: `server_empty`, `server_head_only` or `server_rollback` |
+| `other_conversation_eviction` | `other_conversations` (count), `clients` involved |
 | `other_model_eviction` | `other_models` |
 | `unused_tool` | `tool`, `offered`, `days`, `sessions` |
 | `large_tool_schema` | `tool`, `schema_tokens`, `threshold` |
@@ -335,7 +365,10 @@ are the keys of `time.by_cause`.
 
 A finding sized by a loss also has `untimed_rows` when some of its rows
 could not be timed. `lost_tokens` is `null` when none of its rows had a
-measured loss. The tool findings have `model: null` and `rows: []`.
+measured loss. `prefix_break`, `large_system_prompt` and the tool
+findings are about one client and name it in `client`; the others are
+about the server and have `client: null`. The tool findings have
+`model: null` and `rows: []`.
 
 `confidence` is `high`, `medium` or `low`. Findings are sorted by
 confidence, then `lost_ms`, then `context_tokens`. They are data: the

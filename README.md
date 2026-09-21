@@ -130,7 +130,8 @@ of the report. Every other number is computed from it, so two outputs
 can never disagree about the same request.
 
 For each conversation turn, llmp works out how much of the prompt the
-server *could* have reused from the previous turn, and compares it
+server *could* have reused from the previous turn of the same
+conversation, and compares it
 with what the server *says* it reused. When less was reused than
 could have been, the difference is **time lost**, and it is charged to
 a cause:
@@ -139,17 +140,25 @@ a cause:
 |---|---|
 | `system_changed`, `tools_changed`, `history_rewritten` | the client changed something it had sent before (a date in the system prompt, a reordered tool list, an edited message) |
 | `side_call` | another request on the same model ran in between (a title, a summary, a classifier) and evicted the conversation |
+| `other_conversation` | another conversation on the same model ran in between (a subagent, a parallel task, another agent) and evicted it |
 | `other_model` | a request to another model ran in between |
 | `server_empty`, `server_head_only`, `server_rollback` | the server dropped its cache: all of it, all but the system prompt, or part of the history |
 
 A loss is never larger than what the server actually re-evaluated.
 Context compactions are recognised and not blamed on anyone.
 
+Several agents can share one proxy. Each turn is compared with the
+conversation it belongs to, not with whatever request came before it,
+and requests are grouped into **clients** by user-agent, and by tool set
+when harnesses share a user-agent. Tools and the findings a client
+controls (its prompt, its tools) are reported per client.
+
 Each request is also split into system prompt, tool schemas, history
 and new content. The findings are typed data (kind, evidence, affected
 requests, size, confidence) for a host to rank, word and act on:
 side-calls on the conversation model, frequent prefix breaks, repeated
-cache losses, eviction by other models, tools never called, oversized
+cache losses, eviction by other conversations or models, tools never
+called, oversized
 tool schemas and system prompts.
 
 **"Not measured" is not zero.** A number the server did not report is
@@ -188,7 +197,8 @@ without linking the crate.
   models)
 - Before/after comparison of two recordings
 - Editing anyone's config files
-- Telling apart several clients that share one port
+- Naming the product behind a client: a client is labelled by its
+  user-agent, and the host maps that to a product
 
 ## License
 

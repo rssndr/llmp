@@ -12,6 +12,7 @@ use crate::table::{BreakCause, Cause, Loss, Row, RowKind, Shape, Table};
 pub struct Finding {
     pub kind: FindingKind,
     pub model: Option<String>,
+    pub client: Option<String>,
     pub rows: Vec<u64>,
     pub lost_tokens: Option<u32>,
     pub lost_ms: Option<Measured<f64>>,
@@ -26,6 +27,7 @@ pub enum FindingKind {
     SideCallOnConversationModel,
     PrefixBreak,
     ServerCacheLoss,
+    OtherConversationEviction,
     OtherModelEviction,
     UnusedTool,
     LargeToolSchema,
@@ -78,23 +80,29 @@ pub(crate) fn add_ms(total: Option<Measured<f64>>, ms: Measured<f64>) -> Measure
 
 pub(crate) fn find(table: &Table, config: &Config) -> Vec<Finding> {
     let models: BTreeSet<&str> = table.rows.iter().map(|r| r.model.as_str()).collect();
-    let model_of: BTreeMap<u64, &str> = table
-        .rows
-        .iter()
-        .map(|r| (r.id, r.model.as_str()))
-        .collect();
+    let by_id: BTreeMap<u64, &Row> = table.rows.iter().map(|r| (r.id, r)).collect();
     let mut findings = Vec::new();
     for model in models {
         let rows: Vec<&Row> = table.rows.iter().filter(|r| r.model == model).collect();
         findings.extend(side_call_on_conversation_model(model, &rows));
-        findings.extend(prefix_breaks(model, &rows));
         findings.extend(server_cache_losses(model, &rows));
-        findings.extend(other_model_eviction(model, &rows, &model_of));
-        findings.extend(large_system_prompt(
-            model,
-            &rows,
-            config.thresholds.system_tokens,
-        ));
+        findings.extend(other_conversation_eviction(model, &rows, &by_id));
+        findings.extend(other_model_eviction(model, &rows, &by_id));
+        let clients: BTreeSet<&str> = rows.iter().map(|r| r.client.as_str()).collect();
+        for client in clients {
+            let mine: Vec<&Row> = rows
+                .iter()
+                .copied()
+                .filter(|r| r.client == client)
+                .collect();
+            findings.extend(prefix_breaks(model, client, &mine));
+            findings.extend(large_system_prompt(
+                model,
+                client,
+                &mine,
+                config.thresholds.system_tokens,
+            ));
+        }
     }
     findings.extend(tool_findings(table, config.thresholds.tool_schema_tokens));
     findings.sort_by(order);
@@ -103,7 +111,7 @@ pub(crate) fn find(table: &Table, config: &Config) -> Vec<Finding> {
 
 fn loss_finding(
     kind: FindingKind,
-    model: &str,
+    (model, client): (&str, Option<&str>),
     rows: Vec<u64>,
     measured: usize,
     sum: LossSum,
@@ -115,6 +123,7 @@ fn loss_finding(
     Finding {
         kind,
         model: Some(model.to_string()),
+        client: client.map(str::to_string),
         rows,
         lost_tokens: (measured > 0).then(|| u32::try_from(sum.tokens).unwrap_or(u32::MAX)),
         lost_ms: sum.ms,
@@ -161,14 +170,16 @@ fn side_call_on_conversation_model(model: &str, rows: &[&Row]) -> Option<Finding
             *shapes.entry(shape_name(shape)).or_default() += 1;
         }
     }
+    let clients: BTreeSet<&str> = side_calls.iter().map(|r| r.client.as_str()).collect();
     let evidence = json!({
         "shapes": shapes,
         "side_calls": side_calls.len(),
         "turns_after_side_calls": after.len(),
+        "clients": clients,
     });
     Some(loss_finding(
         FindingKind::SideCallOnConversationModel,
-        model,
+        (model, None),
         side_calls.iter().map(|r| r.id).collect(),
         measured,
         sum,
@@ -176,7 +187,7 @@ fn side_call_on_conversation_model(model: &str, rows: &[&Row]) -> Option<Finding
     ))
 }
 
-fn prefix_breaks(model: &str, rows: &[&Row]) -> Vec<Finding> {
+fn prefix_breaks(model: &str, client: &str, rows: &[&Row]) -> Vec<Finding> {
     let mut session_sizes: BTreeMap<u32, usize> = BTreeMap::new();
     for row in rows {
         *session_sizes.entry(row.session).or_default() += 1;
@@ -186,7 +197,8 @@ fn prefix_breaks(model: &str, rows: &[&Row]) -> Vec<Finding> {
         .copied()
         .filter(|r| {
             r.kind == RowKind::Turn
-                && r.prefix_tokens.is_some()
+                && r.linked_to.is_some()
+                && !r.new_conversation
                 && session_sizes
                     .get(&r.session)
                     .is_some_and(|&n| n >= PREFIX_BREAK_MIN_SESSION)
@@ -219,7 +231,7 @@ fn prefix_breaks(model: &str, rows: &[&Row]) -> Vec<Finding> {
         });
         findings.push(loss_finding(
             FindingKind::PrefixBreak,
-            model,
+            (model, Some(client)),
             broken.iter().map(|r| r.id).collect(),
             broken.iter().filter(|r| r.loss_measured).count(),
             sum,
@@ -247,7 +259,7 @@ fn server_cache_losses(model: &str, rows: &[&Row]) -> Vec<Finding> {
             }
             Some(loss_finding(
                 FindingKind::ServerCacheLoss,
-                model,
+                (model, None),
                 hit.iter().map(|r| r.id).collect(),
                 hit.len(),
                 sum,
@@ -257,10 +269,49 @@ fn server_cache_losses(model: &str, rows: &[&Row]) -> Vec<Finding> {
         .collect()
 }
 
+fn other_conversation_eviction(
+    model: &str,
+    rows: &[&Row],
+    by_id: &BTreeMap<u64, &Row>,
+) -> Option<Finding> {
+    let hit: Vec<&Row> = rows
+        .iter()
+        .copied()
+        .filter(|r| r.cause == Some(Cause::OtherConversation))
+        .collect();
+    if hit.len() < MIN_ROWS {
+        return None;
+    }
+    let mut sum = LossSum::default();
+    for loss in hit.iter().filter_map(|r| r.lost_external.as_ref()) {
+        sum.add(loss);
+    }
+    let others: Vec<&Row> = hit
+        .iter()
+        .flat_map(|r| &r.other_conversations_between)
+        .filter_map(|id| by_id.get(id).copied())
+        .collect();
+    let conversations: BTreeSet<u32> = others.iter().filter_map(|r| r.conversation).collect();
+    let clients: BTreeSet<&str> = hit
+        .iter()
+        .copied()
+        .chain(others.iter().copied())
+        .map(|r| r.client.as_str())
+        .collect();
+    Some(loss_finding(
+        FindingKind::OtherConversationEviction,
+        (model, None),
+        hit.iter().map(|r| r.id).collect(),
+        hit.iter().filter(|r| r.loss_measured).count(),
+        sum,
+        object(json!({ "other_conversations": conversations.len(), "clients": clients })),
+    ))
+}
+
 fn other_model_eviction(
     model: &str,
     rows: &[&Row],
-    model_of: &BTreeMap<u64, &str>,
+    by_id: &BTreeMap<u64, &Row>,
 ) -> Option<Finding> {
     let hit: Vec<&Row> = rows
         .iter()
@@ -277,11 +328,11 @@ fn other_model_eviction(
     let others: BTreeSet<&str> = hit
         .iter()
         .flat_map(|r| &r.other_domains_between)
-        .filter_map(|id| model_of.get(id).copied())
+        .filter_map(|id| by_id.get(id).map(|r| r.model.as_str()))
         .collect();
     Some(loss_finding(
         FindingKind::OtherModelEviction,
-        model,
+        (model, None),
         hit.iter().map(|r| r.id).collect(),
         hit.iter().filter(|r| r.loss_measured).count(),
         sum,
@@ -289,7 +340,12 @@ fn other_model_eviction(
     ))
 }
 
-fn large_system_prompt(model: &str, rows: &[&Row], threshold: u32) -> Option<Finding> {
+fn large_system_prompt(
+    model: &str,
+    client: &str,
+    rows: &[&Row],
+    threshold: u32,
+) -> Option<Finding> {
     let over: Vec<&Row> = rows
         .iter()
         .copied()
@@ -300,6 +356,7 @@ fn large_system_prompt(model: &str, rows: &[&Row], threshold: u32) -> Option<Fin
     Some(Finding {
         kind: FindingKind::LargeSystemPrompt,
         model: Some(model.to_string()),
+        client: Some(client.to_string()),
         rows: over.iter().map(|r| r.id).collect(),
         lost_tokens: None,
         lost_ms: None,
@@ -319,38 +376,39 @@ fn server_sized(row: &Row) -> bool {
 
 fn tool_findings(table: &Table, threshold: u32) -> Vec<Finding> {
     let mut findings = Vec::new();
-    let with_tools: Vec<&Row> = table
-        .rows
-        .iter()
-        .filter(|r| r.composition.tools.value > 0)
-        .collect();
-    let exact = with_tools
-        .iter()
-        .all(|r| server_sized(r) || r.composition.tools.source == Source::Tokenizer);
-    let start = table.rows.iter().map(|r| r.t_start_ms).min();
-    let end = table.rows.iter().map(|r| r.t_start_ms).max();
-    let days = match (start, end) {
-        (Some(start), Some(end)) => (end - start) as f64 / DAY_MS,
-        _ => 0.0,
-    };
-    let sessions = table
-        .rows
-        .iter()
-        .map(|r| r.session)
-        .collect::<BTreeSet<_>>()
-        .len();
-    let absence = if days >= HIGH_DAYS && sessions >= HIGH_SESSIONS {
-        Confidence::High
-    } else if days >= MEDIUM_DAYS {
-        Confidence::Medium
-    } else {
-        Confidence::Low
-    };
     for tool in &table.tools {
+        let rows: Vec<&Row> = table
+            .rows
+            .iter()
+            .filter(|r| r.client == tool.client)
+            .collect();
+        let exact = rows
+            .iter()
+            .filter(|r| r.composition.tools.value > 0)
+            .all(|r| server_sized(r) || r.composition.tools.source == Source::Tokenizer);
+        let start = rows.iter().map(|r| r.t_start_ms).min();
+        let end = rows.iter().map(|r| r.t_start_ms).max();
+        let days = match (start, end) {
+            (Some(start), Some(end)) => (end - start) as f64 / DAY_MS,
+            _ => 0.0,
+        };
+        let sessions = rows
+            .iter()
+            .map(|r| r.session)
+            .collect::<BTreeSet<_>>()
+            .len();
+        let absence = if days >= HIGH_DAYS && sessions >= HIGH_SESSIONS {
+            Confidence::High
+        } else if days >= MEDIUM_DAYS {
+            Confidence::Medium
+        } else {
+            Confidence::Low
+        };
         if tool.called == 0 && tool.offered > 0 {
             findings.push(Finding {
                 kind: FindingKind::UnusedTool,
                 model: None,
+                client: Some(tool.client.clone()),
                 rows: Vec::new(),
                 lost_tokens: None,
                 lost_ms: None,
@@ -363,6 +421,7 @@ fn tool_findings(table: &Table, threshold: u32) -> Vec<Finding> {
             findings.push(Finding {
                 kind: FindingKind::LargeToolSchema,
                 model: None,
+                client: Some(tool.client.clone()),
                 rows: Vec::new(),
                 lost_tokens: None,
                 lost_ms: None,
@@ -387,6 +446,7 @@ fn order(a: &Finding, b: &Finding) -> Ordering {
         })
         .then_with(|| (a.kind as u8).cmp(&(b.kind as u8)))
         .then_with(|| a.model.cmp(&b.model))
+        .then_with(|| a.client.cmp(&b.client))
         .then_with(|| a.evidence.to_string().cmp(&b.evidence.to_string()))
 }
 

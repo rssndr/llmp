@@ -11,13 +11,17 @@ pub struct Row {
     pub id: u64,
     pub api: Api,
     pub model: String,
+    pub client: String,
     pub t_start_ms: i64,
     pub kind: RowKind,
     pub side_call_shape: Option<Shape>,
     pub session: u32,
+    pub conversation: Option<u32>,
     pub turn: Option<u32>,
     pub counts: Counts,
     pub composition: Composition,
+    pub linked_to: Option<u64>,
+    pub new_conversation: bool,
     pub prefix_tokens: Option<u32>,
     pub break_cause: Option<BreakCause>,
     pub compaction: bool,
@@ -27,6 +31,7 @@ pub struct Row {
     pub lost_client: Option<Loss>,
     pub lost_external: Option<Loss>,
     pub side_calls_between: Vec<u64>,
+    pub other_conversations_between: Vec<u64>,
     pub other_domains_between: Vec<u64>,
     pub loss_measured: bool,
 }
@@ -60,6 +65,7 @@ pub enum BreakCause {
 pub enum Cause {
     Structural,
     SideCall,
+    OtherConversation,
     OtherModel,
     ServerReset,
     Undetermined,
@@ -82,16 +88,27 @@ pub struct Composition {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolUsage {
+    pub client: String,
     pub name: String,
     pub schema_tokens: u32,
     pub offered: u32,
     pub called: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Client {
+    pub client: String,
+    pub user_agent: Option<String>,
+    pub requests: u32,
+    pub conversations: u32,
+    pub tools: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct Table {
     pub rows: Vec<Row>,
     pub tools: Vec<ToolUsage>,
+    pub clients: Vec<Client>,
 }
 
 const SIDE_CALL_MAX_MESSAGES: usize = 3;
@@ -106,6 +123,7 @@ const DIGEST_EDGE_CHARS: u32 = 256;
 const SERVER_EMPTY_BELOW: f64 = 128.0;
 const HEAD_MARGIN: f64 = 1.15;
 const BULK_MIN_EVALUATED: u32 = 50;
+const UNKNOWN_CLIENT: &str = "unknown";
 
 impl BreakCause {
     fn name(self) -> &'static str {
@@ -123,6 +141,17 @@ struct Weights {
     tool_block: f64,
     total: f64,
     source: Source,
+}
+
+struct Tip {
+    row: usize,
+    conversation: u32,
+    turns: u32,
+}
+
+enum Choice {
+    Continue(usize),
+    Fresh(Option<usize>),
 }
 
 struct Link {
@@ -148,13 +177,17 @@ pub(crate) fn build(exchanges: &[Exchange], config: &Config) -> Table {
             id: x.id,
             api: x.api,
             model: x.model.clone(),
+            client: String::new(),
             t_start_ms: x.t_start_ms,
             kind: kinds[i].0,
             side_call_shape: kinds[i].1,
             session: sessions[i],
+            conversation: None,
             turn: None,
             counts: x.counts,
             composition: composition(x, &weights[i], 0),
+            linked_to: None,
+            new_conversation: false,
             prefix_tokens: None,
             break_cause: None,
             compaction: false,
@@ -164,40 +197,126 @@ pub(crate) fn build(exchanges: &[Exchange], config: &Config) -> Table {
             lost_client: None,
             lost_external: None,
             side_calls_between: Vec::new(),
+            other_conversations_between: Vec::new(),
             other_domains_between: Vec::new(),
             loss_measured: false,
         })
         .collect();
 
-    let mut last_turn: BTreeMap<u32, (usize, u32)> = BTreeMap::new();
+    let mut tips: Vec<Tip> = Vec::new();
     for cur in 0..order.len() {
         if rows[cur].kind != RowKind::Turn {
             continue;
         }
-        let session = rows[cur].session;
-        let previous = last_turn.get(&session).copied();
-        let turn = previous.map_or(1, |(_, turn)| turn + 1);
-        last_turn.insert(session, (cur, turn));
-        rows[cur].turn = Some(turn);
-        let Some((prev, _)) = previous else {
+        let candidates: Vec<usize> = (0..tips.len())
+            .filter(|&t| {
+                let prev = order[tips[t].row];
+                prev.model == order[cur].model
+                    && prev.user_agent == order[cur].user_agent
+                    && rows[tips[t].row].session == rows[cur].session
+            })
+            .collect();
+        let (prev, fresh) = match choose(&order, &tips, &candidates, cur) {
+            Choice::Continue(t) => {
+                let tip = &mut tips[t];
+                let prev = tip.row;
+                tip.row = cur;
+                tip.turns += 1;
+                rows[cur].conversation = Some(tip.conversation);
+                rows[cur].turn = Some(tip.turns);
+                (Some(prev), false)
+            }
+            Choice::Fresh(from) => {
+                let conversation = tips.len() as u32 + 1;
+                tips.push(Tip {
+                    row: cur,
+                    conversation,
+                    turns: 1,
+                });
+                rows[cur].conversation = Some(conversation);
+                rows[cur].turn = Some(1);
+                (from.map(|t| tips[t].row), true)
+            }
+        };
+        let Some(prev) = prev else {
             continue;
         };
+        let mut latest = None;
         for between in prev + 1..cur {
-            if order[between].model == order[cur].model {
-                if rows[between].kind == RowKind::SideCall {
-                    rows[cur].side_calls_between.push(order[between].id);
-                }
+            let id = order[between].id;
+            if order[between].model != order[cur].model {
+                rows[cur].other_domains_between.push(id);
+            } else if rows[between].kind == RowKind::SideCall {
+                rows[cur].side_calls_between.push(id);
+                latest = Some(Cause::SideCall);
             } else {
-                rows[cur].other_domains_between.push(order[between].id);
+                rows[cur].other_conversations_between.push(id);
+                latest = Some(Cause::OtherConversation);
             }
         }
-        let link = link(order[prev], &weights[prev], order[cur], &weights[cur]);
+        rows[cur].linked_to = Some(order[prev].id);
+        rows[cur].new_conversation = fresh;
+        let link = link(
+            order[prev],
+            &weights[prev],
+            order[cur],
+            &weights[cur],
+            fresh,
+        );
         let bulk_rate = bulk_rates.get(order[cur].model.as_str()).copied();
-        apply_link(&mut rows[cur], order[cur], &weights[cur], &link, bulk_rate);
+        apply_link(
+            &mut rows[cur],
+            order[cur],
+            &weights[cur],
+            &link,
+            latest,
+            bulk_rate,
+        );
     }
 
-    let tools = tool_usage(&order, &weights);
-    Table { rows, tools }
+    assign_clients(&order, &mut rows);
+    let tools = tool_usage(&order, &weights, &rows);
+    let clients = clients(&order, &rows);
+    Table {
+        rows,
+        tools,
+        clients,
+    }
+}
+
+fn choose(order: &[&Exchange], tips: &[Tip], candidates: &[usize], cur: usize) -> Choice {
+    let x = order[cur];
+    let lead = x.messages.iter().take_while(|m| m.role == "system").count();
+    let matched = |t: usize| {
+        let prev = order[tips[t].row];
+        prev.messages
+            .iter()
+            .zip(&x.messages)
+            .take_while(|(a, b)| a.hash == b.hash)
+            .count()
+    };
+    let recent = |t: &usize| tips[*t].row;
+    if let Some(&t) = candidates
+        .iter()
+        .filter(|&&t| continues(order[tips[t].row], x))
+        .max_by_key(|&&t| (order[tips[t].row].messages.len(), recent(&t)))
+    {
+        return Choice::Continue(t);
+    }
+    if let Some(&t) = candidates
+        .iter()
+        .filter(|&&t| matched(t) > lead)
+        .max_by_key(|&&t| (matched(t), recent(&t)))
+    {
+        return Choice::Continue(t);
+    }
+    Choice::Fresh(
+        candidates
+            .iter()
+            .filter(|&&t| matched(t) > 0)
+            .max_by_key(|&&t| (matched(t), recent(&t)))
+            .copied(),
+    )
 }
 
 fn weights(x: &Exchange) -> Weights {
@@ -391,7 +510,30 @@ fn bulk_rates<'a>(order: &[&'a Exchange]) -> BTreeMap<&'a str, f64> {
         .collect()
 }
 
-fn link(prev: &Exchange, pw: &Weights, cur: &Exchange, cw: &Weights) -> Link {
+fn link(prev: &Exchange, pw: &Weights, cur: &Exchange, cw: &Weights, fresh: bool) -> Link {
+    if fresh {
+        let k = prev
+            .messages
+            .iter()
+            .zip(&cur.messages)
+            .take_while(|(a, b)| a.hash == b.hash)
+            .count();
+        let prefix_tokens = match (k, prev.tools_hash == cur.tools_hash) {
+            (0, _) => 0.0,
+            (_, same_tools) => cw.messages[..k]
+                .iter()
+                .fold(if same_tools { cw.tool_block } else { 0.0 }, |sum, w| {
+                    sum + w
+                }),
+        };
+        return Link {
+            prefix_len: k,
+            prefix_tokens,
+            break_cause: None,
+            compaction: false,
+            already_sent: prefix_tokens,
+        };
+    }
     if prev.tools_hash != cur.tools_hash {
         return Link {
             prefix_len: 0,
@@ -493,7 +635,14 @@ fn unchanged_share(prev: &Msg, cur: &Msg) -> f64 {
     f64::from(unchanged.min(cur.chars)) / f64::from(cur.chars)
 }
 
-fn apply_link(row: &mut Row, x: &Exchange, w: &Weights, link: &Link, bulk_rate: Option<f64>) {
+fn apply_link(
+    row: &mut Row,
+    x: &Exchange,
+    w: &Weights,
+    link: &Link,
+    latest: Option<Cause>,
+    bulk_rate: Option<f64>,
+) {
     row.prefix_tokens = Some(round(link.prefix_tokens));
     row.break_cause = link.break_cause;
     row.compaction = link.compaction;
@@ -511,7 +660,8 @@ fn apply_link(row: &mut Row, x: &Exchange, w: &Weights, link: &Link, bulk_rate: 
             (predicted - observed) * 100.0,
             observed <= COLD_SHARE,
             link.break_cause.is_some(),
-            row,
+            latest,
+            !row.other_domains_between.is_empty(),
         );
     }
 
@@ -537,9 +687,13 @@ fn apply_link(row: &mut Row, x: &Exchange, w: &Weights, link: &Link, bulk_rate: 
         None => 0.0,
     };
     let external = match row.cause {
-        Some(Cause::SideCall | Cause::OtherModel | Cause::ServerReset | Cause::Undetermined) => {
-            lost - client
-        }
+        Some(
+            Cause::SideCall
+            | Cause::OtherConversation
+            | Cause::OtherModel
+            | Cause::ServerReset
+            | Cause::Undetermined,
+        ) => lost - client,
         _ => 0.0,
     };
 
@@ -564,6 +718,7 @@ fn apply_link(row: &mut Row, x: &Exchange, w: &Weights, link: &Link, bulk_rate: 
     }
     let external_cause = match row.cause {
         Some(Cause::SideCall) => Some("side_call"),
+        Some(Cause::OtherConversation) => Some("other_conversation"),
         Some(Cause::OtherModel) => Some("other_model"),
         Some(Cause::ServerReset | Cause::Undetermined) => {
             let head = w.tool_block
@@ -587,7 +742,13 @@ fn apply_link(row: &mut Row, x: &Exchange, w: &Weights, link: &Link, bulk_rate: 
     }
 }
 
-fn cause(gap: f64, cold: bool, has_break: bool, row: &Row) -> Option<Cause> {
+fn cause(
+    gap: f64,
+    cold: bool,
+    has_break: bool,
+    latest: Option<Cause>,
+    other_domains: bool,
+) -> Option<Cause> {
     if gap < -CAUSE_GAP_POINTS {
         None
     } else if gap.abs() <= CAUSE_GAP_POINTS {
@@ -598,9 +759,9 @@ fn cause(gap: f64, cold: bool, has_break: bool, row: &Row) -> Option<Cause> {
         } else {
             Cause::Undetermined
         })
-    } else if !row.side_calls_between.is_empty() {
-        Some(Cause::SideCall)
-    } else if !row.other_domains_between.is_empty() {
+    } else if latest.is_some() {
+        latest
+    } else if other_domains {
         Some(Cause::OtherModel)
     } else {
         Some(Cause::ServerReset)
@@ -632,17 +793,90 @@ fn composition(x: &Exchange, w: &Weights, prefix_len: usize) -> Composition {
     }
 }
 
-fn tool_usage(order: &[&Exchange], weights: &[Weights]) -> Vec<ToolUsage> {
-    let mut usage: BTreeMap<&str, ToolUsage> = BTreeMap::new();
-    for (x, w) in order.iter().zip(weights) {
+fn assign_clients(order: &[&Exchange], rows: &mut [Row]) {
+    struct Unit<'a> {
+        agent: &'a str,
+        tools: BTreeSet<&'a str>,
+        rows: Vec<usize>,
+    }
+    let mut units: Vec<Unit> = Vec::new();
+    let mut unit_of_conversation: BTreeMap<u32, usize> = BTreeMap::new();
+    for (i, x) in order.iter().enumerate() {
+        let agent = x.user_agent.as_deref().unwrap_or(UNKNOWN_CLIENT);
+        let unit = match rows[i].conversation {
+            Some(c) if unit_of_conversation.contains_key(&c) => unit_of_conversation[&c],
+            conversation => {
+                units.push(Unit {
+                    agent,
+                    tools: BTreeSet::new(),
+                    rows: Vec::new(),
+                });
+                if let Some(c) = conversation {
+                    unit_of_conversation.insert(c, units.len() - 1);
+                }
+                units.len() - 1
+            }
+        };
+        units[unit]
+            .tools
+            .extend(x.tools.iter().map(|t| t.name.as_str()));
+        units[unit].rows.push(i);
+    }
+    let mut parent: Vec<usize> = (0..units.len()).collect();
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    for a in 0..units.len() {
+        for b in a + 1..units.len() {
+            let (ua, ub) = (&units[a], &units[b]);
+            if ua.agent == ub.agent
+                && !ua.tools.is_empty()
+                && !ub.tools.is_empty()
+                && (ua.tools.is_subset(&ub.tools) || ub.tools.is_subset(&ua.tools))
+            {
+                let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
+                parent[ra.max(rb)] = ra.min(rb);
+            }
+        }
+    }
+    let mut clusters: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (i, unit) in units.iter().enumerate() {
+        let r = root(&mut parent, i);
+        if !unit.tools.is_empty() && r == i {
+            clusters.entry(unit.agent).or_default().push(i);
+        }
+    }
+    for (i, unit) in units.iter().enumerate() {
+        let roots = clusters.get(unit.agent).map_or(&[][..], Vec::as_slice);
+        let label = if unit.tools.is_empty() || roots.len() <= 1 {
+            unit.agent.to_string()
+        } else {
+            let r = root(&mut parent, i);
+            let n = roots.iter().position(|&x| x == r).unwrap_or(0) + 1;
+            format!("{} #{n}", unit.agent)
+        };
+        for &row in &unit.rows {
+            rows[row].client = label.clone();
+        }
+    }
+}
+
+fn tool_usage(order: &[&Exchange], weights: &[Weights], rows: &[Row]) -> Vec<ToolUsage> {
+    let mut usage: BTreeMap<(&str, &str), ToolUsage> = BTreeMap::new();
+    for ((x, w), row) in order.iter().zip(weights).zip(rows) {
         let mut seen = BTreeSet::new();
         for (tool, &weight) in x.tools.iter().zip(&w.tools) {
             if !seen.insert(tool.name.as_str()) {
                 continue;
             }
             let entry = usage
-                .entry(tool.name.as_str())
+                .entry((row.client.as_str(), tool.name.as_str()))
                 .or_insert_with(|| ToolUsage {
+                    client: row.client.clone(),
                     name: tool.name.clone(),
                     schema_tokens: 0,
                     offered: 0,
@@ -653,7 +887,7 @@ fn tool_usage(order: &[&Exchange], weights: &[Weights]) -> Vec<ToolUsage> {
         }
     }
     let mut call_ids = BTreeSet::new();
-    for x in order {
+    for (x, row) in order.iter().zip(rows) {
         let from_response = x.output.tool_calls.iter().map(|call| (call, true));
         let from_history = x
             .messages
@@ -666,12 +900,54 @@ fn tool_usage(order: &[&Exchange], weights: &[Weights]) -> Vec<ToolUsage> {
                 Some(id) => call_ids.insert(id.clone()),
                 None => in_response,
             };
-            if new && let Some(entry) = usage.get_mut(call.name.as_str()) {
+            if new && let Some(entry) = usage.get_mut(&(row.client.as_str(), call.name.as_str())) {
                 entry.called += 1;
             }
         }
     }
     usage.into_values().collect()
+}
+
+fn clients(order: &[&Exchange], rows: &[Row]) -> Vec<Client> {
+    let mut clients: Vec<Client> = Vec::new();
+    let mut conversations: BTreeMap<&str, BTreeSet<u32>> = BTreeMap::new();
+    let mut tools: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (x, row) in order.iter().zip(rows) {
+        let position = match clients.iter().position(|c| c.client == row.client) {
+            Some(position) => position,
+            None => {
+                clients.push(Client {
+                    client: row.client.clone(),
+                    user_agent: x.user_agent.clone(),
+                    requests: 0,
+                    conversations: 0,
+                    tools: Vec::new(),
+                });
+                clients.len() - 1
+            }
+        };
+        clients[position].requests += 1;
+        if let Some(c) = row.conversation {
+            conversations
+                .entry(row.client.as_str())
+                .or_default()
+                .insert(c);
+        }
+        tools
+            .entry(row.client.as_str())
+            .or_default()
+            .extend(x.tools.iter().map(|t| t.name.as_str()));
+    }
+    for client in &mut clients {
+        client.conversations = conversations
+            .get(client.client.as_str())
+            .map_or(0, |c| c.len() as u32);
+        client.tools = tools
+            .get(client.client.as_str())
+            .map(|t| t.iter().map(|name| name.to_string()).collect())
+            .unwrap_or_default();
+    }
+    clients
 }
 
 fn round(value: f64) -> u32 {
@@ -723,6 +999,7 @@ mod tests {
             t_end_ms: t + 100,
             api: Api::OpenAiChat,
             model: "m".into(),
+            user_agent: Some("agent/1".into()),
             messages,
             tools: Vec::new(),
             tools_hash: None,
@@ -1153,11 +1430,16 @@ mod tests {
         assert_eq!(row(&t, 2).break_cause, Some(BreakCause::SystemChanged));
         assert_eq!(row(&t, 2).prefix_tokens, Some(0));
 
-        let mut edit = turns[1].clone();
-        edit[1] = sized("user", "u0 edited", 100);
-        let t = table(&[ex(1, 0, turns[0].clone()), ex(2, 100, edit)]);
+        let turns = conversation(3);
+        let mut edit = turns[2].clone();
+        edit[3] = sized("user", "u1 edited", 100);
+        let t = table(&[ex(1, 0, turns[1].clone()), ex(2, 100, edit)]);
         assert_eq!(row(&t, 2).break_cause, Some(BreakCause::HistoryRewritten));
-        assert_eq!(row(&t, 2).prefix_tokens, Some(1000));
+        assert_eq!(row(&t, 2).prefix_tokens, Some(1200));
+        assert_eq!(
+            (row(&t, 2).linked_to, row(&t, 2).new_conversation),
+            (Some(1), false)
+        );
     }
 
     #[test]
@@ -1174,13 +1456,20 @@ mod tests {
         let long = conversation(20).pop().unwrap();
         let short = vec![
             long[0].clone(),
+            long[1].clone(),
             sized("user", "summary so far", 200),
             sized("user", "next", 100),
         ];
-        let t = table(&[ex(1, 0, long), ex(2, 100, short)]);
+        let t = table(&[ex(1, 0, long.clone()), ex(2, 100, short)]);
         let r = row(&t, 2);
         assert_eq!(r.break_cause, Some(BreakCause::HistoryRewritten));
         assert!(r.compaction);
+
+        let system_only = vec![long[0].clone(), sized("user", "summary so far", 200)];
+        let t = table(&[ex(1, 0, long), ex(2, 100, system_only)]);
+        let r = row(&t, 2);
+        assert!(r.new_conversation && !r.compaction);
+        assert_eq!(r.break_cause, None);
     }
 
     #[test]
@@ -1317,27 +1606,73 @@ mod tests {
 
     #[test]
     fn cause_rules_in_order() {
-        let r = |side: Vec<u64>, other: Vec<u64>| {
-            let mut row = table(&[ex(1, 0, vec![msg("user", "a")])]).rows.remove(0);
-            row.side_calls_between = side;
-            row.other_domains_between = other;
-            row
-        };
-        let plain = r(vec![], vec![]);
-        assert_eq!(cause(-21.0, true, true, &plain), None);
-        assert_eq!(cause(-20.0, true, true, &plain), Some(Cause::Structural));
-        assert_eq!(cause(20.0, true, false, &plain), None);
-        assert_eq!(cause(21.0, false, true, &plain), Some(Cause::Structural));
-        assert_eq!(cause(21.0, false, false, &plain), Some(Cause::Undetermined));
+        let side = Some(Cause::SideCall);
+        let other = Some(Cause::OtherConversation);
+        assert_eq!(cause(-21.0, true, true, None, false), None);
         assert_eq!(
-            cause(21.0, true, true, &r(vec![4], vec![5])),
-            Some(Cause::SideCall)
+            cause(-20.0, true, true, None, false),
+            Some(Cause::Structural)
+        );
+        assert_eq!(cause(20.0, true, false, None, false), None);
+        assert_eq!(
+            cause(21.0, false, true, None, false),
+            Some(Cause::Structural)
         );
         assert_eq!(
-            cause(21.0, true, false, &r(vec![], vec![5])),
+            cause(21.0, false, false, side, true),
+            Some(Cause::Undetermined)
+        );
+        assert_eq!(cause(21.0, true, true, side, true), Some(Cause::SideCall));
+        assert_eq!(
+            cause(21.0, true, false, other, true),
+            Some(Cause::OtherConversation)
+        );
+        assert_eq!(
+            cause(21.0, true, false, None, true),
             Some(Cause::OtherModel)
         );
-        assert_eq!(cause(21.0, true, false, &plain), Some(Cause::ServerReset));
+        assert_eq!(
+            cause(21.0, true, false, None, false),
+            Some(Cause::ServerReset)
+        );
+    }
+
+    #[test]
+    fn the_latest_request_in_between_takes_the_blame() {
+        let a = thread("main agent", 2);
+        let b = thread("subagent", 2);
+        let side = || {
+            let mut x = ex(0, 0, vec![msg("system", "Title?"), msg("user", "t")]);
+            x.params.max_tokens = Some(8);
+            x
+        };
+        let at = |mut x: Exchange, id: u64, t: i64| {
+            x.id = id;
+            x.t_start_ms = t;
+            x
+        };
+        let run = |middle: Vec<Exchange>| {
+            let mut xs = vec![served(ex(1, 0, a[0].clone()), 1100, 0, 1100, 1100.0)];
+            xs.extend(middle);
+            xs.push(served(ex(9, 100, a[1].clone()), 1300, 0, 1300, 1300.0));
+            table(&xs).rows.iter().find(|r| r.id == 9).unwrap().cause
+        };
+        assert_eq!(
+            run(vec![
+                at(side(), 2, 10),
+                ex(3, 20, b[0].clone()),
+                ex(4, 30, b[1].clone())
+            ]),
+            Some(Cause::OtherConversation)
+        );
+        assert_eq!(
+            run(vec![
+                ex(3, 20, b[0].clone()),
+                ex(4, 30, b[1].clone()),
+                at(side(), 5, 40)
+            ]),
+            Some(Cause::SideCall)
+        );
     }
 
     #[test]
@@ -1415,12 +1750,13 @@ mod tests {
         let long = conversation(20).pop().unwrap();
         let short = vec![
             long[0].clone(),
+            long[1].clone(),
             sized("user", "summary", 200),
             sized("user", "next", 100),
         ];
         let t = table(&[
             served(ex(1, 0, long), 4900, 0, 4900, 4900.0),
-            served(ex(2, 100, short), 1300, 1000, 300, 300.0),
+            served(ex(2, 100, short), 1400, 1100, 300, 300.0),
         ]);
         let r = row(&t, 2);
         assert!(r.compaction);
@@ -1497,6 +1833,217 @@ mod tests {
         );
     }
 
+    fn agent(mut x: Exchange, user_agent: Option<&str>) -> Exchange {
+        x.user_agent = user_agent.map(str::to_string);
+        x
+    }
+
+    fn thread(system: &str, turns: usize) -> Vec<Vec<Msg>> {
+        let mut history = vec![sized("system", system, 1000)];
+        let mut out = Vec::new();
+        for i in 0..turns {
+            history.push(sized("user", &format!("{system} u{i}"), 100));
+            out.push(history.clone());
+            history.push(sized("assistant", &format!("{system} a{i}"), 100));
+        }
+        out
+    }
+
+    #[test]
+    fn interleaved_conversations_link_to_their_own_turns() {
+        let a = thread("main agent", 3);
+        let b = thread("subagent", 2);
+        let t = table(&[
+            ex(1, 0, a[0].clone()),
+            ex(2, 10, b[0].clone()),
+            ex(3, 20, a[1].clone()),
+            ex(4, 30, b[1].clone()),
+            ex(5, 40, a[2].clone()),
+        ]);
+        type Link = (u64, Option<u64>, Option<u32>, Option<u32>);
+        let links: Vec<Link> = t
+            .rows
+            .iter()
+            .map(|r| (r.id, r.linked_to, r.conversation, r.turn))
+            .collect();
+        assert_eq!(
+            links,
+            vec![
+                (1, None, Some(1), Some(1)),
+                (2, None, Some(2), Some(1)),
+                (3, Some(1), Some(1), Some(2)),
+                (4, Some(2), Some(2), Some(2)),
+                (5, Some(3), Some(1), Some(3)),
+            ]
+        );
+        assert!(t.rows.iter().all(|r| r.break_cause.is_none()));
+        assert_eq!(row(&t, 3).other_conversations_between, vec![2]);
+        assert_eq!(row(&t, 5).other_conversations_between, vec![4]);
+        assert!(row(&t, 3).side_calls_between.is_empty());
+    }
+
+    #[test]
+    fn another_conversation_in_between_takes_the_blame() {
+        let a = thread("main agent", 2);
+        let b = thread("subagent", 2);
+        let t = table(&[
+            served(ex(1, 0, a[0].clone()), 1100, 0, 1100, 1100.0),
+            served(ex(2, 10, b[0].clone()), 1100, 0, 1100, 1100.0),
+            served(ex(3, 15, b[1].clone()), 1300, 1100, 200, 200.0),
+            served(ex(4, 20, a[1].clone()), 1300, 0, 1300, 1300.0),
+        ]);
+        let r = row(&t, 4);
+        assert_eq!(r.other_conversations_between, vec![2, 3]);
+        assert_eq!(r.cause, Some(Cause::OtherConversation));
+        let loss = r.lost_external.clone().unwrap();
+        assert_eq!(
+            (loss.cause.as_str(), loss.tokens),
+            ("other_conversation", 1100)
+        );
+    }
+
+    #[test]
+    fn a_new_conversation_shares_only_the_system_prompt() {
+        let first = thread("agent", 2);
+        let second = vec![
+            sized("system", "agent", 1000),
+            sized("user", "a new task", 100),
+        ];
+        let t = table(&[
+            served(ex(1, 0, first[1].clone()), 1300, 0, 1300, 1300.0),
+            served(ex(2, 100, second), 1100, 0, 1100, 1100.0),
+        ]);
+        let r = row(&t, 2);
+        assert!(r.new_conversation);
+        assert_eq!(
+            (r.linked_to, r.conversation, r.turn),
+            (Some(1), Some(2), Some(1))
+        );
+        assert_eq!((r.break_cause, r.prefix_tokens), (None, Some(1000)));
+        assert_eq!(r.lost_client, None);
+        assert_eq!(r.cause, Some(Cause::ServerReset));
+        assert_eq!(r.lost_external.clone().map(|l| l.tokens), Some(1000));
+    }
+
+    #[test]
+    fn a_continuation_wins_over_a_more_recent_similar_request() {
+        let main = thread("agent", 2);
+        let other = vec![
+            sized("system", "agent", 1000),
+            sized("user", "a new task", 100),
+        ];
+        let t = table(&[
+            ex(1, 0, main[0].clone()),
+            ex(2, 10, other),
+            ex(3, 20, main[1].clone()),
+        ]);
+        assert_eq!(row(&t, 3).linked_to, Some(1));
+        assert_eq!(row(&t, 3).conversation, Some(1));
+        assert_eq!(row(&t, 3).other_conversations_between, vec![2]);
+    }
+
+    #[test]
+    fn different_user_agents_are_never_linked() {
+        let a = thread("agent", 2);
+        let t = table(&[
+            agent(ex(1, 0, a[0].clone()), Some("one/1")),
+            agent(ex(2, 10, a[1].clone()), Some("two/1")),
+        ]);
+        assert_eq!(row(&t, 2).linked_to, None);
+        assert_ne!(row(&t, 1).conversation, row(&t, 2).conversation);
+        assert_eq!(
+            (row(&t, 1).client.as_str(), row(&t, 2).client.as_str()),
+            ("one/1", "two/1")
+        );
+    }
+
+    #[test]
+    fn clients_split_a_shared_user_agent_by_tool_set() {
+        let main = thread("main", 2);
+        let sub = thread("sub", 1);
+        let other = thread("other harness", 1);
+        let sdk = Some("OpenAI/Python 1.54.0");
+        let t = table(&[
+            agent(
+                with_tools(ex(1, 0, main[0].clone()), &[("read", 10), ("write", 10)]),
+                sdk,
+            ),
+            agent(with_tools(ex(2, 10, sub[0].clone()), &[("read", 10)]), sdk),
+            agent(
+                with_tools(ex(3, 20, other[0].clone()), &[("grep", 10), ("edit", 10)]),
+                sdk,
+            ),
+            agent(
+                with_tools(ex(4, 30, main[1].clone()), &[("read", 10), ("write", 10)]),
+                sdk,
+            ),
+            agent(ex(5, 40, vec![msg("user", "hello")]), None),
+        ]);
+        let clients: Vec<&str> = t.rows.iter().map(|r| r.client.as_str()).collect();
+        assert_eq!(
+            clients,
+            vec![
+                "OpenAI/Python 1.54.0 #1",
+                "OpenAI/Python 1.54.0 #1",
+                "OpenAI/Python 1.54.0 #2",
+                "OpenAI/Python 1.54.0 #1",
+                "unknown"
+            ]
+        );
+        let summary: Vec<(&str, u32, u32, Vec<&str>)> = t
+            .clients
+            .iter()
+            .map(|c| {
+                (
+                    c.client.as_str(),
+                    c.requests,
+                    c.conversations,
+                    c.tools.iter().map(String::as_str).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("OpenAI/Python 1.54.0 #1", 3, 2, vec!["read", "write"]),
+                ("OpenAI/Python 1.54.0 #2", 1, 1, vec!["edit", "grep"]),
+                ("unknown", 1, 0, vec![]),
+            ]
+        );
+        assert_eq!(t.clients[2].user_agent, None);
+        let tools: Vec<(&str, &str, u32)> = t
+            .tools
+            .iter()
+            .map(|u| (u.client.as_str(), u.name.as_str(), u.offered))
+            .collect();
+        assert_eq!(
+            tools,
+            vec![
+                ("OpenAI/Python 1.54.0 #1", "read", 3),
+                ("OpenAI/Python 1.54.0 #1", "write", 2),
+                ("OpenAI/Python 1.54.0 #2", "edit", 1),
+                ("OpenAI/Python 1.54.0 #2", "grep", 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn one_tool_set_keeps_the_plain_user_agent() {
+        let a = thread("agent", 1);
+        let t = table(&[
+            agent(
+                with_tools(ex(1, 0, a[0].clone()), &[("read", 10)]),
+                Some("aider/0.86"),
+            ),
+            agent(
+                ex(2, 10, vec![msg("system", "Title?"), msg("user", "t")]),
+                Some("aider/0.86"),
+            ),
+        ]);
+        assert!(t.rows.iter().all(|r| r.client == "aider/0.86"));
+        assert_eq!(t.clients.len(), 1);
+    }
+
     #[test]
     fn tool_usage_counts_offers_and_distinct_calls() {
         let mut a = with_tools(
@@ -1538,12 +2085,14 @@ mod tests {
             t.tools,
             vec![
                 ToolUsage {
+                    client: "agent/1".into(),
                     name: "cat".into(),
                     schema_tokens: 70,
                     offered: 2,
                     called: 1
                 },
                 ToolUsage {
+                    client: "agent/1".into(),
                     name: "ls".into(),
                     schema_tokens: 60,
                     offered: 2,

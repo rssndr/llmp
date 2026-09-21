@@ -7,7 +7,7 @@ use crate::findings::{Confidence, Finding, FindingKind, add_ms};
 use crate::measured::{Measured, Source};
 use crate::normalize::{Api, Normalized, SkipReason};
 use crate::record::Record;
-use crate::table::{Row, RowKind, Table, ToolUsage};
+use crate::table::{Client, Row, RowKind, Table, ToolUsage};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Report {
@@ -17,6 +17,7 @@ pub struct Report {
     pub servers: Vec<ServerFields>,
     pub time: Time,
     pub composition: CompositionTotals,
+    pub clients: Vec<Client>,
     pub tools: Vec<ToolUsage>,
     pub findings: Vec<Finding>,
     pub rows: Vec<Row>,
@@ -37,6 +38,7 @@ pub struct Coverage {
     pub paths: BTreeMap<String, u64>,
     pub bad_lines: u64,
     pub turns: u64,
+    pub conversations: u64,
     pub turns_with_reuse: u64,
     pub turns_with_timing: u64,
 }
@@ -93,6 +95,7 @@ pub struct CompositionTotals {
 const DAY_MS: f64 = 86_400_000.0;
 const SUMMARY_CAUSES: usize = 3;
 const SUMMARY_FINDINGS: usize = 3;
+const SUMMARY_CLIENTS: usize = 3;
 
 pub(crate) fn assemble(
     records: &[Record],
@@ -118,6 +121,7 @@ pub(crate) fn assemble(
         servers: servers(&table.rows),
         time: time(&table.rows),
         composition: composition(&table.rows),
+        clients: table.clients,
         tools: table.tools,
         findings,
         rows: table.rows,
@@ -142,6 +146,11 @@ fn coverage(records: &[Record], normalized: &Normalized, rows: &[Row]) -> Covera
             SkipReason::Unparsed => coverage.skipped.unparsed += 1,
         }
     }
+    coverage.conversations = rows
+        .iter()
+        .filter_map(|r| r.conversation)
+        .collect::<BTreeSet<_>>()
+        .len() as u64;
     for row in rows.iter().filter(|r| r.kind == RowKind::Turn) {
         coverage.turns += 1;
         coverage.turns_with_reuse += u64::from(row.counts.reused_tokens.is_some());
@@ -254,9 +263,35 @@ impl Report {
             })
             .unwrap_or_default();
         lines.push(format!(
-            "llmp: {} requests{span}, {} analysed, {} conversation turns",
-            self.coverage.records, self.coverage.analysed, turns
+            "llmp: {} requests{span}, {} analysed, {} in {}",
+            self.coverage.records,
+            self.coverage.analysed,
+            plural(turns, "turn"),
+            plural(self.coverage.conversations, "conversation")
         ));
+        let several = self.clients.len() > 1;
+        if several {
+            let shown: Vec<String> = self
+                .clients
+                .iter()
+                .take(SUMMARY_CLIENTS)
+                .map(|c| {
+                    format!(
+                        "{} ({}, {})",
+                        c.client,
+                        plural(u64::from(c.requests), "request"),
+                        plural(u64::from(c.conversations), "conversation")
+                    )
+                })
+                .collect();
+            let more = self.clients.len().saturating_sub(SUMMARY_CLIENTS);
+            let tail = if more > 0 {
+                format!(" · {more} more")
+            } else {
+                String::new()
+            };
+            lines.push(format!("clients: {}{tail}", shown.join(" · ")));
+        }
         lines.push(self.time_line());
         let mut causes: Vec<(&String, &CauseTotal)> = self.time.by_cause.iter().collect();
         causes.sort_by(|a, b| {
@@ -280,8 +315,12 @@ impl Report {
         if !self.findings.is_empty() {
             lines.push("findings:".into());
             for finding in self.findings.iter().take(SUMMARY_FINDINGS) {
+                let client = match (&finding.client, several) {
+                    (Some(client), true) => format!(" [{client}]"),
+                    _ => String::new(),
+                };
                 lines.push(format!(
-                    "  [{}] {}",
+                    "  [{}] {}{client}",
                     confidence_label(finding.confidence),
                     label(finding)
                 ));
@@ -383,6 +422,10 @@ fn label(finding: &Finding) -> String {
             cause_label(&text("kind")),
             plural(finding.rows.len() as u64, "turn")
         ),
+        FindingKind::OtherConversationEviction => format!(
+            "cache lost to other conversations on {} ({model}){lost}",
+            plural(finding.rows.len() as u64, "turn")
+        ),
         FindingKind::OtherModelEviction => format!(
             "cache lost to other models on {} ({model}){lost}",
             plural(finding.rows.len() as u64, "turn")
@@ -412,6 +455,7 @@ fn cause_label(cause: &str) -> &str {
         "system_changed" => "system prompt changes",
         "history_rewritten" => "history rewrites",
         "side_call" => "side-calls",
+        "other_conversation" => "other conversations",
         "other_model" => "other models",
         "server_empty" => "server cache emptied",
         "server_head_only" => "server kept only the head",

@@ -51,6 +51,11 @@ written. Edition 2024, no CLI framework, as in hwprobe and modelfit.
 - **A loss is never larger than what the server re-evaluated.**
 - **Nothing is dropped silently:** skipped records, bad lines, bad
   stream chunks, untimed losses and tokenize failures are all counted.
+- **The proxy only observes.** It never changes a request or a
+  response.
+- **Tested against real captures,** not only synthetic ones: each server
+  mapping is marked verified only once a real recording of it is checked
+  in (see 10).
 
 ## 3. Message identity
 
@@ -137,7 +142,7 @@ Derivation rules, in this order:
 3. A non-streamed response's time to first byte covers the whole
    generation and is never used as prefill time.
 
-## 5. Sessions, side-calls, continuation
+## 5. Sessions, conversations, clients, side-calls
 
 Rows are in `t_start_ms` order, ties by `id`.
 
@@ -176,13 +181,64 @@ A **stateless domain** has ≥ 3 non-side-call requests, none continuing
 the one before, with message counts that never grow. Its rows are
 `stateless` and get no prefix analysis: every request is new by design.
 
+A single request with its own system prompt that nothing continues (a
+subagent that ran one turn, say) is indistinguishable from a `oneshot`
+side-call, and is treated as one.
+
+**Conversations.** Agents run subagents and parallel tasks, and several
+harnesses can share one server, so the turns of different conversations
+interleave. A turn is therefore not compared with the turn before it,
+but with the latest turn (the *tip*) of the conversation it belongs to.
+Candidates are the tips on the same model, with the same user-agent, in
+the same session. First match:
+
+1. a tip the turn continues (5, continuation): the longest such tip,
+   then the most recent. This is the same conversation, possibly with a
+   changed system prompt or tool list.
+2. a tip whose messages match exactly beyond the leading system
+   messages: the longest match, then the most recent. The same
+   conversation with its history rewritten or compacted.
+3. a tip that matches only in the system messages: a **new
+   conversation** from the same client. It is linked to that tip for its
+   prefix (the server could reuse the system prompt and tools), but it
+   has no break and nothing is charged to the client.
+4. none: a new conversation with no link.
+
+The price of rule 3: a client that rewrites its *first* user message, or
+compacts down to the system prompt alone, looks like a new conversation.
+Nothing is charged to the client either way, and it keeps interleaved
+conversations with the same system prompt apart, which matters more.
+Two user-agents are never linked. A pause longer than the session gap
+still ends every conversation.
+
+Before this rule, turns were linked to the previous turn of the session.
+With two agents on one model, that compared agent A's turn with agent
+B's, and produced false `system_changed` and `history_rewritten` breaks
+on nearly every turn.
+
+**Clients.** A client is labelled by its user-agent, which the proxy
+records. Many harnesses send a generic SDK user-agent (`OpenAI/Python`,
+`node`), so the tool set is the second signal: a harness sends the same
+tool list on every request. Within one user-agent, the conversations and
+the requests outside conversations are grouped by their tool names; two
+groups join when one's tools are a subset of the other's, which keeps a
+subagent (usually offered a subset of its parent's tools) with its
+parent. When a user-agent ends up with one group, the client is the
+plain user-agent; with several, `<user-agent> #1`, `#2`…, numbered by
+first request. Requests without tools under a user-agent with several
+groups keep the plain user-agent: nothing says which harness sent them.
+llmp never names the product behind a client; the host maps
+user-agents to products.
+
 ## 6. Prefix, reuse and loss
 
 ### 6.1 Links
 
-A link joins two consecutive `turn` rows of a session; `turn` numbers
-them from 1. Same-domain side-calls in between go to
-`side_calls_between`, other domains' requests to
+A link joins a turn to the tip it was matched with (5, conversations);
+`turn` numbers the turns of a conversation from 1. What ran on the
+server in between is recorded by kind: same-model side-calls in
+`side_calls_between`, same-model turns of other conversations in
+`other_conversations_between`, other models' requests in
 `other_domains_between`.
 
 ### 6.2 Prefix
@@ -224,9 +280,17 @@ Only when the server reported reuse. `predicted = prefix / prompt`,
 1. `gap < −20` → none (the server reused more than predicted)
 2. `|gap| ≤ 20` → `structural` if there is a break, else none
 3. not cold → `structural` if there is a break, else `undetermined`
-4. side-calls in between → `side_call`
+4. same-model requests in between → the kind of the **latest** one:
+   `side_call` or `other_conversation`
 5. other domains in between → `other_model`
 6. otherwise → `server_reset`
+
+Rule 4 blames the last same-model request before the turn. On a
+one-slot server that is the request that overwrote the cache; with
+several slots it is still the best evidence. A fixed order (side-calls
+first) was tried and was wrong: in the `parallel-nocache` fixture one
+title side-call was blamed for evictions that four parallel
+conversations caused, because most gaps contained both.
 
 ### 6.5 Loss
 
@@ -264,11 +328,13 @@ Float sums start from `+0.0`: Rust sums an empty `f64` iterator to
 the other messages inside the prefix, `new_content` the rest. Rows
 without a link have no prefix, so everything non-system is new.
 
-Tool usage: per name, `offered` counts requests, `schema_tokens` is the
-largest weight seen, `called` counts distinct calls from responses and
-re-sent history, deduplicated by id. A call without an id (Ollama) is
-counted from the response only, since its copy in history can't be
-matched to it. Calls to tools not offered are ignored.
+Tool usage is per client and tool name, so two harnesses with a
+`read_file` each are counted apart: `offered` counts requests,
+`schema_tokens` is the largest weight seen, `called` counts distinct
+calls from responses and re-sent history, deduplicated by id. A call
+without an id (Ollama) is counted from the response only, since its
+copy in history can't be matched to it. Calls to tools the client did
+not offer are ignored.
 
 ## 7. Findings and report
 
@@ -278,15 +344,20 @@ gives no advice.
 | Kind | Raised when | Size |
 |---|---|---|
 | `side_call_on_conversation_model` | a domain has turns and side-calls | loss of turns with cause `side_call` |
-| `prefix_break` (per break) | ≥ 25% of links in sessions of ≥ 3 rows have that break (compactions excluded) | client loss |
+| `prefix_break` (per client and break) | ≥ 25% of the client's links in sessions of ≥ 3 rows have that break (compactions and new conversations excluded) | client loss |
 | `server_cache_loss` (per kind) | ≥ 2 rows of that kind | external loss |
+| `other_conversation_eviction` | ≥ 2 rows with cause `other_conversation` | external loss |
 | `other_model_eviction` | ≥ 2 rows with cause `other_model` | external loss |
-| `unused_tool` | offered, never called | schema tokens per request |
-| `large_tool_schema` | a tool > 800 tokens | tokens over |
-| `large_system_prompt` | the model's largest system prompt > 800 tokens | tokens over |
+| `unused_tool` (per client) | offered, never called | schema tokens per request |
+| `large_tool_schema` (per client) | a tool > 800 tokens | tokens over |
+| `large_system_prompt` (per client) | the client's largest system prompt on a model > 800 tokens | tokens over |
 
-- All but the tool findings are per model. The tool findings have no
-  model and no rows, since rows don't record which tools they offered.
+- What a client controls (its prompt, its tools) is reported per
+  client, with `client` set; what the server did (cache losses,
+  evictions, side-calls on the model) is per model, with `client`
+  unset. The tool findings have no model and no rows, since rows don't
+  record which tools they offered; `unused_tool`'s days and sessions are
+  the client's own.
 - The side-call finding is raised even at size 0: that is a real result
   (the server kept the conversation, e.g. with several slots or
   llama.cpp's host-memory prompt cache).
@@ -296,15 +367,17 @@ gives no advice.
   `medium` at ≥ 7 days. The size findings are `high` when sized by the
   server's total or the tokenizer, `medium` from characters.
 - Sorted by confidence, then `lost_ms`, then `context_tokens`, then
-  kind, model and evidence, so the order is deterministic.
+  kind, model, client and evidence, so the order is deterministic.
 
 The report's `time.lost_ms` is `null` unless some row has
 `loss_measured`; `servers[].fields` lists only fields with source
 `server`, so the host knows which numbers exist. `analyze` sees records,
 not lines, so the caller that read the file sets `coverage.bad_lines`.
 
-The **summary** is at most about 15 lines: time lost and its share of
-prefill, the top three causes, coverage, the top three findings. Its
+The **summary** is at most about 15 lines: turns and conversations, the
+clients when there is more than one (and each client-scoped finding then
+names its client), time lost and its share of prefill, the top three
+causes, coverage, the top three findings. Its
 labels are defined once, in `report.rs`.
 
 **CLI.** `analyze` sorts records by `(t_start_ms, file, id)`. Ids restart
@@ -372,9 +445,14 @@ a URL path is kept as a prefix.
   finite numbers and no `-0.0`, measured losses have all their counters,
   a stream merges to the same totals as its non-streamed twin, and the
   full and digest recordings of the same traffic agree.
+- `parallel.jsonl` and `parallel-nocache.jsonl` record four agents at
+  once through one proxy; a test checks that every agent is exactly one
+  conversation, that interleaving produces no false break, and the
+  clients.
 - `tests/proxy.rs` runs the proxy against a scripted fake upstream;
   `tests/analyze.rs` and `tests/tokenize.rs` cover the CLI end to end.
-- No comments or docstrings; no `unwrap()` outside tests; `cargo fmt`
+- No comments or docstrings: names carry the meaning, and the reasons
+  live in this file. No `unwrap()` outside tests; `cargo fmt`
   and `cargo clippy --all-targets -- -D warnings` pass on all three
   feature sets. The public API is what `lib.rs` re-exports; everything
   else is `pub(crate)`.

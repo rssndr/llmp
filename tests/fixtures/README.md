@@ -37,11 +37,17 @@ LLMP_UPDATE_GOLDEN=1 cargo test --test fixtures
 Temperature 0 and seed 1, so the stream and its non-streamed twin give
 the same completion.
 
+To play several agents at once, run several drivers in parallel through
+the same proxy. `--user-agent`, `--tools` (a comma-separated subset of
+`read_file,list_dir,write_file,search_code,run_tests`), `--role` (put
+into the system prompt) and `--script turns` (five turns only) make each
+one a different agent.
+
 ## Servers
 
 | Directory | Server | API | Verified |
 |---|---|---|---|
-| `llama.cpp` | llama.cpp b10015 | `/v1/chat/completions` | yes, full and digest mode |
+| `llama.cpp` | llama.cpp b10015 | `/v1/chat/completions` | yes, full and digest mode, and four parallel agents |
 | `ollama` | Ollama 0.32.14 | `/api/chat` | yes |
 | `ollama-openai` | Ollama 0.32.14 | `/v1/chat/completions` | yes |
 | — | vLLM | `/v1/chat/completions` | no: not installed on the maintainer's machine |

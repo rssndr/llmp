@@ -273,3 +273,52 @@ fn full_and_digest_recordings_of_the_same_traffic_agree() {
         );
     }
 }
+
+#[test]
+fn parallel_agents_are_linked_to_their_own_conversations() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/llama.cpp");
+    for name in ["parallel.jsonl", "parallel-nocache.jsonl"] {
+        let records = load(&dir.join(name));
+        let report = analyze(&records, &Config::default());
+        let agent_of: BTreeMap<u64, (String, String)> = records
+            .iter()
+            .filter_map(|r| {
+                let body = r.request.body.as_ref()?;
+                let system = body["messages"][0]["content"]
+                    .as_str()?
+                    .chars()
+                    .take(60)
+                    .collect();
+                Some((r.id, (body["model"].as_str()?.to_string(), system)))
+            })
+            .collect();
+        let mut conversations: BTreeMap<(String, String), BTreeMap<u32, usize>> = BTreeMap::new();
+        for row in report.rows.iter().filter(|r| r.conversation.is_some()) {
+            *conversations
+                .entry(agent_of[&row.id].clone())
+                .or_default()
+                .entry(row.conversation.unwrap())
+                .or_default() += 1;
+        }
+        assert_eq!(conversations.len(), 5, "{name}: {conversations:?}");
+        for (agent, ids) in &conversations {
+            assert_eq!(ids.len(), 1, "{name}: {agent:?} split into {ids:?}");
+        }
+        assert!(
+            report.rows.iter().all(|r| r.break_cause.is_none()
+                || r.break_cause == Some(llmp::BreakCause::SystemChanged)),
+            "{name}: interleaving produced a false break"
+        );
+        let clients: Vec<&str> = report.clients.iter().map(|c| c.client.as_str()).collect();
+        assert_eq!(
+            clients,
+            vec![
+                "llmp-drive/1 #1",
+                "llmp-drive/1 #2",
+                "other-agent/2",
+                "llmp-drive/1"
+            ],
+            "{name}"
+        );
+    }
+}

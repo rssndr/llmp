@@ -25,7 +25,7 @@ pub use report::{
     CauseTotal, CompositionTotals, CountField, Coverage, Report, ServerFields, SkippedCounts, Time,
     Window,
 };
-pub use table::{BreakCause, Cause, Composition, Loss, Row, RowKind, Shape, ToolUsage};
+pub use table::{BreakCause, Cause, Client, Composition, Loss, Row, RowKind, Shape, ToolUsage};
 
 pub const RECORD_VERSION: u32 = 1;
 pub const REPORT_VERSION: u32 = 1;

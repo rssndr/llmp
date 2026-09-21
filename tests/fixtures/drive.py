@@ -16,7 +16,13 @@ TOOLS = [
     {"type": "function", "function": {"name": "write_file", "description": "Write a file in the repository.",
         "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
             "required": ["path", "content"]}}},
+    {"type": "function", "function": {"name": "search_code", "description": "Search the repository for a pattern.",
+        "parameters": {"type": "object", "properties": {"pattern": {"type": "string"}}, "required": ["pattern"]}}},
+    {"type": "function", "function": {"name": "run_tests", "description": "Run the test suite and return the output.",
+        "parameters": {"type": "object", "properties": {}}}},
 ]
+
+DEFAULT_TOOLS = "read_file,list_dir,write_file"
 
 QUESTIONS = [
     "What does src/main.rs do? Use the tools to look.",
@@ -29,22 +35,24 @@ QUESTIONS = [
 FILE = "fn main() {\n    let args: Vec<String> = std::env::args().collect();\n    println!(\"{}\", args.len());\n}\n"
 
 
-def system(day):
-    return {"role": "system", "content": f"{SYSTEM}Today is {day}."}
+def system(day, role):
+    return {"role": "system", "content": f"You are {role}. {SYSTEM}Today is {day}."}
 
 
 class Client:
-    def __init__(self, base, api, model, max_tokens):
+    def __init__(self, base, api, model, max_tokens, user_agent, tools):
         self.base = base.rstrip("/")
         self.api = api
         self.model = model
         self.max_tokens = max_tokens
+        self.user_agent = user_agent
+        self.tools = [t for t in TOOLS if t["function"]["name"] in tools]
 
     def body(self, messages, stream, tools=True, max_tokens=None):
         limit = max_tokens or self.max_tokens
         body = {"model": self.model, "messages": messages, "stream": stream}
         if tools:
-            body["tools"] = TOOLS
+            body["tools"] = self.tools
         if self.api == "ollama":
             body["think"] = False
             body["options"] = {"num_predict": limit, "temperature": 0, "seed": 1}
@@ -59,7 +67,7 @@ class Client:
 
     def send(self, body):
         request = urllib.request.Request(self.base + self.path(), data=json.dumps(body).encode(),
-                                         headers={"content-type": "application/json", "user-agent": "llmp-drive/1"})
+                                         headers={"content-type": "application/json", "user-agent": self.user_agent})
         with urllib.request.urlopen(request) as response:
             raw = response.read().decode()
         if not body["stream"]:
@@ -70,7 +78,7 @@ class Client:
         return merge_ndjson(raw) if self.api == "ollama" else merge_sse(raw)
 
     def get(self, path):
-        request = urllib.request.Request(self.base + path, headers={"user-agent": "llmp-drive/1"})
+        request = urllib.request.Request(self.base + path, headers={"user-agent": self.user_agent})
         with urllib.request.urlopen(request) as response:
             response.read()
 
@@ -114,7 +122,8 @@ def tool_results(api, message):
     results = []
     for call in message.get("tool_calls", []):
         name = call["function"]["name"]
-        content = FILE if name == "read_file" else "src/\nCargo.toml\n" if name == "list_dir" else "ok"
+        content = {"read_file": FILE, "list_dir": "src/\nCargo.toml\n", "search_code": "src/main.rs:2: args",
+                   "run_tests": "test result: ok. 3 passed"}.get(name, "ok")
         if api == "ollama":
             results.append({"role": "tool", "tool_name": name, "content": content})
         else:
@@ -128,10 +137,15 @@ def main():
     parser.add_argument("--api", choices=["openai", "ollama"], required=True)
     parser.add_argument("--model", required=True)
     parser.add_argument("--max-tokens", type=int, default=160)
+    parser.add_argument("--user-agent", default="llmp-drive/1")
+    parser.add_argument("--tools", default=DEFAULT_TOOLS)
+    parser.add_argument("--role", default="a coding agent")
+    parser.add_argument("--script", choices=["session", "turns"], default="session")
     args = parser.parse_args()
-    client = Client(args.url, args.api, args.model, args.max_tokens)
+    client = Client(args.url, args.api, args.model, args.max_tokens, args.user_agent, args.tools.split(","))
+    questions = QUESTIONS if args.script == "session" else [f"As {args.role}: {q}" for q in QUESTIONS]
 
-    history = [system("Monday")]
+    history = [system("Monday", args.role)]
     last_body = None
 
     def turn(question, stream):
@@ -141,7 +155,13 @@ def main():
         reply = client.send(last_body)
         history.append(reply)
         history.extend(tool_results(args.api, reply))
-        print(f"turn stream={stream}: {len(history)} messages, tool calls: {len(reply.get('tool_calls', []))}")
+        print(f"{args.user_agent} ({args.role}) stream={stream}: {len(history)} messages, "
+              f"tool calls: {len(reply.get('tool_calls', []))}")
+
+    if args.script == "turns":
+        for n, question in enumerate(questions):
+            turn(question, n % 2 == 0)
+        return
 
     turn(QUESTIONS[0], True)
     turn(QUESTIONS[1], False)
@@ -149,7 +169,7 @@ def main():
                                      {"role": "user", "content": QUESTIONS[0]}], False, tools=False, max_tokens=12))
     print("side-call:", repr(title["content"][:40]))
     turn(QUESTIONS[2], True)
-    history[0] = system("Tuesday")
+    history[0] = system("Tuesday", args.role)
     turn(QUESTIONS[3], True)
     turn(QUESTIONS[4], False)
     client.send(dict(last_body, stream=True))

@@ -22,3 +22,33 @@ What it shows:
   conversation.
 - The server answers a request for an unknown model name with its one
   model, so there is no non-2xx record.
+
+## Parallel agents
+
+`parallel.jsonl` and `parallel-nocache.jsonl` record four agents running
+at once through one proxy, against `llama-server ... -c 16384 -np 1`
+(one slot); `parallel-nocache` adds `--cache-ram 0`. The drivers:
+
+```
+drive.py --role "a coding agent" --tools read_file,list_dir,write_file
+drive.py --role "a subagent that only reads files" --tools read_file --script turns
+drive.py --role "a test runner in another harness" --tools search_code,run_tests --script turns
+drive.py --user-agent other-agent/2 --role "a reviewer" --tools read_file,list_dir,write_file --script turns
+```
+
+The first three share the user-agent `llmp-drive/1`. The subagent's
+tools are a subset of the coding agent's, so both are client
+`llmp-drive/1 #1`; the test runner has other tools and is
+`llmp-drive/1 #2`; the reviewer is `other-agent/2`. The title
+side-call has no tools and keeps the plain `llmp-drive/1`.
+
+What they show:
+
+- The turns of the four agents interleave (the coding agent's turns are
+  up to six requests apart), and each agent is linked into exactly one
+  conversation, with no false break.
+- With the host-memory prompt cache on (the default, `--cache-ram
+  8192`), one slot costs almost nothing: the server restores each
+  conversation's cache when it comes back (reuse ~95%).
+- With it off, the same traffic loses 77% of its prefill time, almost
+  all of it to other conversations.
