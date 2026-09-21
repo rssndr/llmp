@@ -318,13 +318,25 @@ the path and `SkipReason` of every record that got no exchange) and
 
 ⚠ marks a mapping that must be verified with a real recording from that
 server before v1 ships (work package W6). The table is a hypothesis
-until then.
+until then. The llama.cpp column was checked against a real recording
+(llama.cpp b10015, during W1).
+
+The API decides which mapping applies, not the server: every
+`/v1/chat/completions` response is read with one mapping, where each
+field is taken when present. So `reused_tokens` is `timings.cache_n`
+when there is one, otherwise `usage.prompt_tokens_details.cached_tokens`.
+llama.cpp reports both, and they agreed in the real recording. The
+llama.cpp `timings` fields win because they come with `prompt_n` and
+`prompt_ms`. Durations in Ollama's native API are in nanoseconds.
 
 Derivation rules, applied in this order:
 
 1. If exactly one of `reused` / `evaluated` is known, and so is
-   `prompt_tokens`, derive the other as `prompt − known`. The derived
-   value takes the same source.
+   `prompt_tokens`, derive the other as `prompt − known` (never below
+   0). The derived value takes the same source. **Not for Ollama
+   `/api/chat`:** there `prompt_tokens` and `evaluated_tokens` are the
+   same field, so the rule would always give `reused = 0`, a zero that
+   was never measured. `reused_tokens` stays `null` there.
 2. **Proxy TTFT** (`t_first_byte_ms − t_start_ms`) is used as
    `prefill_ms` only when the response was streamed and the server gave
    no prefill time. Its source is `proxy`. It includes queueing, so it
@@ -344,7 +356,18 @@ number reads from these rows.
 
 These are analysed: API `OpenAiChat` or `OllamaChat`, request parsed,
 response status 2xx. All others are counted in `coverage` under a
-reason, and get no row.
+reason, and get no row. The first reason that applies is used:
+
+| Reason | When |
+|---|---|
+| `not_chat` | the path is not a chat API (also counted in `coverage.paths`) |
+| `error` | the record has an `error`, or no response |
+| `non_2xx` | the response status is not 2xx |
+| `unparsed` | no request digest and no JSON body with a `messages` array |
+
+A request that parsed with a response that didn't (for example a
+truncated body) is still analysed: its counts are `null` and
+`Exchange::ok` is `false`.
 
 ### 7.2 Weights
 
