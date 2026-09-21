@@ -215,7 +215,7 @@ fn weights(x: &Exchange) -> Weights {
         .map(|m| weight(m.tokens, m.chars))
         .collect();
     let mut tools: Vec<f64> = x.tools.iter().map(|t| weight(t.tokens, t.chars)).collect();
-    let raw_total: f64 = messages.iter().chain(&tools).sum();
+    let raw_total = messages.iter().chain(&tools).fold(0.0, |sum, w| sum + w);
     if let Some(prompt) = x.counts.prompt_tokens
         && raw_total > 0.0
     {
@@ -224,8 +224,8 @@ fn weights(x: &Exchange) -> Weights {
             *w *= scale;
         }
     }
-    let tool_block = tools.iter().sum();
-    let total = messages.iter().sum::<f64>() + tool_block;
+    let tool_block = tools.iter().fold(0.0, |sum, w| sum + w);
+    let total = messages.iter().fold(tool_block, |sum, w| sum + w);
     let source = if exact && !(messages.is_empty() && tools.is_empty()) {
         Source::Tokenizer
     } else {
@@ -405,7 +405,9 @@ fn link(prev: &Exchange, pw: &Weights, cur: &Exchange, cw: &Weights) -> Link {
     let k = (0..overlap)
         .take_while(|&i| prev.messages[i].hash == cur.messages[i].hash)
         .count();
-    let prefix_tokens = cw.messages[..k].iter().sum::<f64>() + cw.tool_block;
+    let prefix_tokens = cw.messages[..k]
+        .iter()
+        .fold(cw.tool_block, |sum, w| sum + w);
     let break_cause = if k < overlap {
         if prev.messages[k].role == "system" || cur.messages[k].role == "system" {
             Some(BreakCause::SystemChanged)
@@ -454,7 +456,7 @@ fn already_sent(prev: &Exchange, cur: &Exchange, cw: &Weights, same_tools: bool)
                 0.0
             }
         })
-        .sum();
+        .fold(0.0, |sum, w| sum + w);
     tools + messages
 }
 
@@ -565,8 +567,7 @@ fn apply_link(row: &mut Row, x: &Exchange, w: &Weights, link: &Link, bulk_rate: 
                     .iter()
                     .zip(&w.messages)
                     .take_while(|(m, _)| m.role == "system")
-                    .map(|(_, &weight)| weight)
-                    .sum::<f64>();
+                    .fold(0.0, |sum, (_, w)| sum + w);
             Some(if reused < SERVER_EMPTY_BELOW {
                 "server_empty"
             } else if reused <= head * HEAD_MARGIN {
@@ -1087,6 +1088,17 @@ mod tests {
             ),
             (1000, 0, 100)
         );
+    }
+
+    #[test]
+    fn an_empty_prefix_is_positive_zero() {
+        let turns = conversation(2);
+        let mut sys = turns[1].clone();
+        sys[0] = sized("system", "other", 1000);
+        let t = link_pair(|x| served(x, 1300, 0, 1300, 1300.0), sys);
+        let predicted = row(&t, 2).predicted_reuse.unwrap();
+        assert!(predicted == 0.0 && predicted.is_sign_positive());
+        assert_eq!(serde_json::to_string(&predicted).unwrap(), "0.0");
     }
 
     #[test]

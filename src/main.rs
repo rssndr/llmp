@@ -5,8 +5,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use llmp::Record;
+use std::fs::File;
+use std::io::BufReader;
+
 use llmp::proxy::{self, BodyMode, JsonlSink, ProxyConfig, Sink};
+use llmp::{Config, Record, read_jsonl};
 
 const DEFAULT_LISTEN: &str = "127.0.0.1:8080";
 const DEFAULT_MAX_BODY: usize = 64 * 1024 * 1024;
@@ -152,6 +155,97 @@ fn usage_error(message: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
+struct AnalyzeOptions {
+    files: Vec<PathBuf>,
+    json: bool,
+    tokenize: Option<String>,
+    config: Config,
+}
+
 fn analyze(args: &[String]) -> ExitCode {
-    todo!("W4: llmp analyze {}", args.join(" "))
+    let options = match analyze_options(args) {
+        Ok(options) => options,
+        Err(message) => return usage_error(&message),
+    };
+    if options.tokenize.is_some() {
+        eprintln!("error: --tokenize is not implemented yet");
+        return ExitCode::from(1);
+    }
+    let mut records = Vec::new();
+    let mut bad_lines = 0u64;
+    for (index, path) in options.files.iter().enumerate() {
+        let file = match File::open(path) {
+            Ok(file) => file,
+            Err(e) => {
+                eprintln!("error: cannot open {}: {e}", path.display());
+                return ExitCode::from(1);
+            }
+        };
+        let read = read_jsonl(BufReader::new(file));
+        for bad in &read.bad_lines {
+            eprintln!("warning: {}:{}: {}", path.display(), bad.line, bad.error);
+        }
+        bad_lines += read.bad_lines.len() as u64;
+        records.extend(read.records.into_iter().map(|record| (index, record)));
+    }
+    records.sort_by_key(|(index, record)| (record.t_start_ms, *index, record.id));
+    let renumber = options.files.len() > 1;
+    let records: Vec<Record> = records
+        .into_iter()
+        .enumerate()
+        .map(|(position, (_, mut record))| {
+            if renumber {
+                record.id = position as u64 + 1;
+            }
+            record
+        })
+        .collect();
+    let mut report = llmp::analyze(&records, &options.config);
+    report.coverage.bad_lines = bad_lines;
+    if options.json {
+        match serde_json::to_string_pretty(&report) {
+            Ok(json) => println!("{json}"),
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::from(1);
+            }
+        }
+    } else {
+        print!("{}", report.summary());
+    }
+    ExitCode::SUCCESS
+}
+
+fn analyze_options(args: &[String]) -> Result<AnalyzeOptions, String> {
+    let mut options = AnalyzeOptions {
+        files: Vec::new(),
+        json: false,
+        tokenize: None,
+        config: Config::default(),
+    };
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        let mut value = || {
+            rest.next()
+                .map(String::as_str)
+                .ok_or_else(|| format!("{arg} needs a value"))
+        };
+        match arg.as_str() {
+            "--json" => options.json = true,
+            "--tokenize" => options.tokenize = Some(value()?.to_string()),
+            "--gap-seconds" => {
+                let raw = value()?;
+                let seconds: u64 = raw
+                    .parse()
+                    .map_err(|_| format!("--gap-seconds: not a number of seconds: {raw}"))?;
+                options.config.session_gap_ms = seconds.saturating_mul(1000);
+            }
+            flag if flag.starts_with("--") => return Err(format!("unknown argument: {flag}")),
+            file => options.files.push(PathBuf::from(file)),
+        }
+    }
+    if options.files.is_empty() {
+        return Err("analyze needs at least one recording".into());
+    }
+    Ok(options)
 }

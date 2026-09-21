@@ -591,19 +591,45 @@ pub struct Finding {
 | `large_tool_schema` | One tool's schema > `thresholds.tool_schema_tokens` (800) | Tokens above the threshold |
 | `large_system_prompt` | System prompt > `thresholds.system_tokens` (800) | Tokens above the threshold |
 
+Details:
+
+- Every finding except the tool ones is per model (`model` is set).
+  `unused_tool` and `large_tool_schema` are per tool, with `model:
+  null` and `rows: []`, since rows don't record which tools they
+  offered.
+- `side_call_on_conversation_model`: `rows` are the side-calls. Its
+  size is the loss of turns with cause `side_call`, measured over the
+  turns that followed side-calls. A size of 0 is a real result: the
+  server kept the conversation's cache (llama.cpp can, e.g. with
+  several slots or its host-memory prompt cache).
+- `prefix_break`: a link is a turn with a prefix in a session of ≥ 3
+  rows; the share is taken per `break_cause`. Compactions are not
+  breaks.
+- `large_system_prompt`: the size is the largest system prompt of the
+  model; `rows` are the requests over the threshold.
+- `lost_tokens` is `null` when none of the finding's rows had a
+  measured loss. `lost_ms` adds up the rows that could be timed; when
+  some could not, `evidence.untimed_rows` says how many.
+
 **Confidence.**
 
-- A finding that rests on server counters is `high` from 5 rows,
-  `medium` below that.
+- A finding sized by the loss (the first four kinds) is `high` when ≥ 5
+  of its rows had a measured loss (`Row::loss_measured`), `medium` for
+  1 to 4, and `low` for none: then the finding is certain but its size
+  is unknown.
 - `unused_tool` rests on absence, so it is only as strong as the time
   observed: `high` at ≥ 14 days and ≥ 5 sessions, `medium` at ≥ 7 days,
   `low` otherwise.
+- `large_system_prompt` and `large_tool_schema` are `high` when the
+  sizes came from the server's total or the tokenizer, `medium` when
+  they are estimates from characters.
 
 **Tool calls** are counted from the assistant `tool_calls` in responses
 and in re-sent history, deduplicated by call id.
 
 Findings are sorted by confidence, then `lost_ms`, then
-`context_tokens`.
+`context_tokens`, then kind, model and evidence, so the order is
+deterministic.
 
 ## 9. Report (v1)
 
@@ -633,9 +659,17 @@ Findings are sorted by confidence, then `lost_ms`, then
 ```
 
 - `window` is `null` when there are no records; `days` is fractional.
-- `time.lost_ms` is `null` when no turn could be timed.
+- `time.lost_ms` is `null` when no row has `loss_measured`. Otherwise
+  it is the sum of the losses' times (possibly 0), with the weakest
+  source of the rows' prefill times.
+- `time.prefill_ms` adds up every row's prefill time.
+- `coverage.turns_with_reuse` / `turns_with_timing` count turns with
+  `reused_tokens` / `prefill_ms`.
+- `coverage.bad_lines` is set by the caller that read the files (see
+  section 3); `llmp analyze` does.
 - `servers[].fields` lists the `Counts` fields that server actually
-  reported in this recording. It tells the host which numbers exist
+  reported in this recording (source `server`, so proxy-timed
+  prefill is not listed). It tells the host which numbers exist
   instead of leaving it to guess.
 
 ### Short summary (CLI text)
@@ -663,7 +697,12 @@ llmp --version
   file), then nothing until Ctrl+C, when it prints a one-line count.
 - `analyze` reads all files, sorts the records by
   `(t_start_ms, file, id)`, and prints the short summary, or the full
-  report as JSON with `--json`.
+  report as JSON with `--json`. Bad lines are reported on stderr as
+  `file:line: error` and counted in `coverage.bad_lines`.
+- Record ids restart at 1 in every recording, so with more than one
+  file `analyze` renumbers the records 1, 2, … in the merged order;
+  row ids then refer to that order. With one file, ids are kept.
+- `--gap-seconds` sets `session_gap_ms`.
 - Exit codes: `0` success, `1` runtime error, `2` usage error.
 
 ## 11. Proxy design

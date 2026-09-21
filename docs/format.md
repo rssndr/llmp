@@ -321,15 +321,19 @@ are the keys of `time.by_cause`.
 }
 ```
 
-| `kind` | `evidence` names |
+| `kind` | `evidence` |
 |---|---|
-| `side_call_on_conversation_model` | the side-call shapes |
-| `prefix_break` | the `break_cause` |
-| `server_cache_loss` | the loss kind |
-| `other_model_eviction` | the other models |
-| `unused_tool` | the tool |
-| `large_tool_schema` | the tool and the threshold |
-| `large_system_prompt` | the threshold |
+| `side_call_on_conversation_model` | `shapes` (count per shape), `side_calls`, `turns_after_side_calls` |
+| `prefix_break` | `break_cause`, `links`, `broken`, `share` |
+| `server_cache_loss` | `kind`: `server_empty`, `server_head_only` or `server_rollback` |
+| `other_model_eviction` | `other_models` |
+| `unused_tool` | `tool`, `offered`, `days`, `sessions` |
+| `large_tool_schema` | `tool`, `schema_tokens`, `threshold` |
+| `large_system_prompt` | `system_tokens`, `threshold` |
+
+A finding sized by a loss also has `untimed_rows` when some of its rows
+could not be timed. `lost_tokens` is `null` when none of its rows had a
+measured loss. The tool findings have `model: null` and `rows: []`.
 
 `confidence` is `high`, `medium` or `low`. Findings are sorted by
 confidence, then `lost_ms`, then `context_tokens`. They are data: the
