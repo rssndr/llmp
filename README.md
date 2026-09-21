@@ -2,6 +2,7 @@
 
 [![crates.io](https://img.shields.io/crates/v/llmp.svg)](https://crates.io/crates/llmp)
 [![docs.rs](https://docs.rs/llmp/badge.svg)](https://docs.rs/llmp)
+[![CI](https://github.com/rssndr/llmp/actions/workflows/ci.yml/badge.svg)](https://github.com/rssndr/llmp/actions)
 
 Measures **how well a local LLM setup uses its model.** llmp sits between
 any client (a coding agent, a chat UI, a script) and any local model
