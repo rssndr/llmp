@@ -3,7 +3,7 @@
 Real recordings made with `llmp proxy`, one directory per server. Each
 `*.jsonl` has a golden `*.report.json` next to it: `tests/fixtures.rs`
 checks that `analyze` still gives exactly that report, and runs the
-invariants of `ARCHITECTURE.md` section 13 over every recording.
+invariants of `docs/design.md` (section 10) over every recording.
 
 When a change to the analysis changes a report on purpose, regenerate
 the golden files and explain the change in the commit:

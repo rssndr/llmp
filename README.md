@@ -5,16 +5,9 @@
 
 Measures **how well a local LLM setup uses its model.** llmp sits between
 any client (a coding agent, a chat UI, a script) and any local model
-server, records the traffic, and turns it into findings. It reports how
-much time goes to re-processing prompts the server had already seen,
-why that happened, and what each request is made of.
-
-It is the third of a family:
-[hwprobe](https://github.com/4ndrearossetti/hwprobe) answers *what can
-this machine run?*,
-[modelfit](https://github.com/4ndrearossetti/modelfit) answers *which
-model should it run?*, and llmp answers *how well is the running setup
-using it?*
+server, records the traffic, and reports how much time goes to re-processing
+prompts the server had already seen, why that happened, and what each request
+is made of.
 
 ```
 $ llmp analyze session.jsonl
@@ -128,8 +121,7 @@ let proxy = tokio::spawn(llmp::proxy::serve(config, sink, async { let _ = stoppe
 ```
 
 `serve` returns once `shutdown` resolves and the exchanges under way have
-finished; `serve_blocking` does the same on its own runtime until
-Ctrl+C.
+finished; `serve_blocking` does the same on its own runtime until Ctrl+C.
 
 ## What it measures
 
@@ -201,3 +193,4 @@ without linking the crate.
 ## License
 
 MIT
+

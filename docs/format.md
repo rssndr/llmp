@@ -340,3 +340,4 @@ measured loss. The tool findings have `model: null` and `rows: []`.
 `confidence` is `high`, `medium` or `low`. Findings are sorted by
 confidence, then `lost_ms`, then `context_tokens`. They are data: the
 host decides how to word them.
+
