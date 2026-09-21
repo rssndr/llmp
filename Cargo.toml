@@ -1,0 +1,29 @@
+[package]
+name = "llmp"
+version = "0.1.0"
+edition = "2024"
+description = "Measures how well a local LLM setup uses its model: a recording proxy and a prompt-reuse analysis"
+license = "MIT"
+repository = "https://github.com/4ndrearossetti/llmp"
+readme = "README.md"
+keywords = ["llm", "local-ai", "prompt-cache", "proxy", "llama-cpp"]
+categories = ["command-line-utilities", "development-tools::profiling"]
+
+[features]
+default = ["cli"]
+net = ["dep:tokio", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:bytes"]
+cli = ["net"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros", "io-util", "signal"], optional = true }
+hyper = { version = "1", features = ["http1", "server", "client"], optional = true }
+hyper-util = { version = "0.1", features = ["tokio", "client-legacy", "http1"], optional = true }
+http-body-util = { version = "0.1", optional = true }
+bytes = { version = "1", optional = true }
+
+[[bin]]
+name = "llmp"
+path = "src/main.rs"
+required-features = ["cli"]

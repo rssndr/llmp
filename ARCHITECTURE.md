@@ -96,6 +96,7 @@ pub mod proxy {
     }
     pub trait Sink: Send + Sync + 'static { fn record(&self, record: Record); }
     pub struct JsonlSink;
+    impl JsonlSink { pub fn create(path: &Path) -> io::Result<JsonlSink>; }
     impl<F: Fn(Record) + Send + Sync + 'static> Sink for F {}
     impl Sink for std::sync::mpsc::Sender<Record> {}
     pub async fn serve(config: ProxyConfig, sink: impl Sink,
@@ -105,12 +106,21 @@ pub mod proxy {
 
 #[cfg(feature = "net")]
 pub mod tokenize {
-    pub fn enrich(records: &mut [Record], server: &Url) -> TokenizeResult;
+    pub fn enrich(records: &mut [Record], server: &str) -> TokenizeResult;
 }
+
+impl Report { pub fn summary(&self) -> String; }
 ```
 
-Every public type derives `Serialize` and `Deserialize`, plus `Debug`
-and `Clone`.
+- `server` is a base URL string such as `http://127.0.0.1:8080`, so the
+  crate needs no URL type.
+- `summary` is public because the CLI is a separate binary target.
+- `analyze` sees records, not lines, so `coverage.bad_lines` is 0 in its
+  result. A caller that read the records with `read_jsonl` sets it from
+  `ReadResult::bad_lines`.
+
+Every public data type derives `Serialize` and `Deserialize`, plus `Debug`
+and `Clone`. `JsonlSink` holds a channel, so it is only `Debug`.
 
 ## 4. Recording format (v1)
 
@@ -140,13 +150,15 @@ file out of `id` order, so readers must sort by `id`.
     "headers": { "content-type": "text/event-stream" },
     "stream": "sse",
     "chunks": 412,
+    "bad_chunks": 0,
     "body_bytes": 90211,
     "truncated": false,
     "body": { "…": "the response, with a stream merged into one JSON object" },
     "body_text": null,
     "digest": null
   },
-  "error": null
+  "error": null,
+  "tokens": null
 }
 ```
 
@@ -157,17 +169,23 @@ file out of `id` order, so readers must sort by `id`.
 | `t_*_ms` | Unix milliseconds. `t_first_byte_ms` is when the first response body byte arrived from upstream; `null` if none did. |
 | `headers` | Only `user-agent`, `content-type`, `content-length`, `transfer-encoding`. Never auth headers. |
 | `body` / `body_text` / `digest` | Exactly one is set, or all are `null` for an empty body. `body` is set when the body parses as JSON; `body_text` holds a non-JSON body as UTF-8 (lossy); `digest` is used in digest mode. |
+| `response` | `null` when upstream never sent a response head. |
 | `stream` | `"sse"`, `"ndjson"` or `null`. A streamed response is merged into a single object in `body` (section 6.3). |
+| `chunks` / `bad_chunks` | Stream events, and those that didn't parse during the merge. `null` when not streamed. |
 | `truncated` | `true` when the body was longer than `max_body_bytes`. The client still received the whole body. |
 | `error` | `null`, or one of `upstream_unreachable`, `upstream_reset`, `client_disconnected`, `timeout`, `body_too_large`. `response` may be partly filled. |
+| `tokens` | `null`, or counts written by `tokenize::enrich`, keyed by message hash and tool hash (section 12). |
 
 ### Digest mode
 
 In digest mode, bodies are replaced by what the analysis needs, and no
-message text is kept:
+message text is kept. The request and the response each carry their own
+digest. Only chat paths are digested, and only 2xx responses to them;
+every other body is dropped (all three body fields `null`,
+`body_bytes` still set).
 
 ```json
-"digest": {
+"request": { "digest": {
   "model": "qwen3.6-35b",
   "params": { "max_tokens": 8, "response_format": false, "grammar": false, "stream": true },
   "messages": [
@@ -175,11 +193,23 @@ message text is kept:
       "tool_calls": [], "tool_call_id": null, "name": null }
   ],
   "tools": [ { "name": "read_file", "hash": "…", "chars": 812 } ],
-  "tools_hash": "…",
-  "usage": { "…": "server usage and timings objects, verbatim" },
-  "output": { "content_chars": 311, "reasoning_chars": 2044, "tool_calls": ["read_file"] }
-}
+  "tools_hash": "…"
+} }
+"response": { "digest": {
+  "usage": { "…": "every top-level field except choices/message, verbatim" },
+  "output": { "content_chars": 311, "reasoning_chars": 2044,
+              "tool_calls": [ { "id": "c1", "name": "read_file" } ] }
+} }
 ```
+
+A message's text is its content (text parts joined) followed by the
+canonical JSON of its tool calls; `chars`, `head` and `tail` are taken
+from it. Tool calls are `{id, name}` so that calls can be deduplicated
+by id. The exact rules are in `docs/format.md`.
+
+The digest functions live in `record.rs` (`request_digest`,
+`response_digest`, `message_text`, `apply_digest`). Normalization uses
+the same functions in full mode, so both modes give the same hashes.
 
 `head` and `tail` are hashes of the first and last 256 characters. They
 let the analysis see that two versions of a message share their start or
@@ -235,7 +265,8 @@ pub struct Exchange {
     pub ok: bool,
 }
 pub struct Msg { role, hash, chars, tokens: Option<Measured<u32>>, head, tail,
-                 tool_calls: Vec<ToolCall>, tool_call_id, name }
+                 text: Option<String>, tool_calls: Vec<ToolCall>, tool_call_id, name }
+pub struct ToolDef { name, hash, chars, tokens: Option<Measured<u32>> }
 pub struct Counts {
     pub prompt_tokens: Option<Measured<u32>>,
     pub completion_tokens: Option<Measured<u32>>,
@@ -249,7 +280,12 @@ pub struct Counts {
 
 A message's identity is its hash over role, content, tool calls (as
 canonical JSON), name and tool_call_id. In full mode the hash is
-computed from the body; in digest mode it is copied.
+computed from the body; in digest mode it is copied. `text` is kept in
+full mode only, for the unchanged share in 7.6.
+
+Entry points: `normalize_all(&[Record]) -> Normalized` (exchanges, plus
+the path and `SkipReason` of every record that got no exchange) and
+`merge_stream(StreamKind, &[u8]) -> Merged`, which the proxy calls.
 
 ### 6.3 Stream merging
 
@@ -292,8 +328,10 @@ Derivation rules, applied in this order:
 
 ## 7. The table
 
-`table::build(&[Exchange], &Config) -> Table`. One `Row` per analysed
-exchange, in `t_start_ms` order (ties broken by `id`). Every later
+`table::build(&[Exchange], &Config) -> Table`, where
+`Table { rows: Vec<Row>, tools: Vec<ToolUsage> }`. The tool usage (the
+report's `tools`) is built here so that findings read only the table.
+One `Row` per analysed exchange, in `t_start_ms` order (ties broken by `id`). Every later
 number reads from these rows.
 
 ### 7.1 Which exchanges are analysed
@@ -430,7 +468,7 @@ TTFT is reported as `proxy`.
 
 ```rust
 pub struct Row {
-    pub id: u64, pub model: String, pub t_start_ms: i64,
+    pub id: u64, pub api: Api, pub model: String, pub t_start_ms: i64,
     pub kind: RowKind, pub side_call_shape: Option<Shape>,
     pub session: u32, pub turn: Option<u32>,
     pub counts: Counts,
@@ -516,6 +554,7 @@ Findings are sorted by confidence, then `lost_ms`, then
 }
 ```
 
+- `window` is `null` when there are no records; `days` is fractional.
 - `time.lost_ms` is `null` when no turn could be timed.
 - `servers[].fields` lists the `Counts` fields that server actually
   reported in this recording. It tells the host which numbers exist
