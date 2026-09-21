@@ -32,6 +32,7 @@ pub struct Counts {
 pub(crate) struct Exchange {
     pub id: u64,
     pub t_start_ms: i64,
+    pub t_end_ms: i64,
     pub api: Api,
     pub model: String,
     pub messages: Vec<Msg>,
@@ -190,6 +191,7 @@ fn normalize(record: &Record) -> Result<Exchange, SkipReason> {
     Ok(Exchange {
         id: record.id,
         t_start_ms: record.t_start_ms,
+        t_end_ms: record.t_end_ms,
         api,
         model: request.model.unwrap_or_default(),
         messages,
@@ -561,7 +563,10 @@ mod tests {
             response,
             None,
         ));
-        assert_eq!((x.id, x.t_start_ms, x.api), (7, T0, Api::OpenAiChat));
+        assert_eq!(
+            (x.id, x.t_start_ms, x.t_end_ms, x.api),
+            (7, T0, T0 + 54, Api::OpenAiChat)
+        );
         assert_eq!(x.model, "gemma");
         assert!(x.ok);
         assert_eq!(x.params.max_tokens, Some(32));

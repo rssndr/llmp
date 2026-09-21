@@ -297,6 +297,7 @@ enriched.
 | `cause` | `structural`, `side_call`, `other_model`, `server_reset`, `undetermined` or `null` |
 | `lost_client` / `lost_external` | `{ "cause", "tokens", "ms" }` or `null` |
 | `side_calls_between` / `other_domains_between` | arrays of row ids |
+| `loss_measured` | boolean: every counter the loss needs was known. When `false`, a `null` loss means "not measured"; when `true`, it means nothing was lost. |
 
 ### Loss causes
 

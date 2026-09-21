@@ -377,11 +377,20 @@ The weights of one request are scaled to the server's `prompt_tokens`
 when that is known (`scale = prompt_tokens / Σweights`). All token
 figures in a row are in server units when the server gave a total.
 
+The estimate is `ceil(chars / 4)`. The composition's source is
+`tokenizer` when every weight of the request came from the tokenizer,
+otherwise `estimate`. Scaling to the server's total does not make the
+split a server number, so it never has source `server`.
+
 ### 7.3 Domains and sessions
 
 - **Domain** = the `model` string of the request.
 - **Session**: consecutive requests of one domain, split where the gap
-  exceeds `session_gap_ms` (default 60 000).
+  exceeds `session_gap_ms` (default 60 000). The gap runs from the
+  latest end (`t_end_ms`) of the session's requests so far to the next
+  start, so a long prefill never splits a conversation. `Exchange`
+  carries `t_end_ms` for this. Session numbers start at 1 and follow
+  the order in which sessions start, across domains.
 
 ### 7.4 Side-calls
 
@@ -405,8 +414,20 @@ request is new by design.
 
 Request B continues request A when A's messages are a prefix of B's.
 System messages are compared by role and position only. The last
-message of A may differ, because a client can append to the last
-assistant message.
+message of A may differ if it is an assistant message, because a client
+can append to the last assistant message. Roles must always match.
+
+The assistant-only limit matters: without it, any `[system, user]`
+request would "continue" any other request that starts with a system
+message and a user message, since the system text is not compared.
+That would make unrelated one-shot questions look like a conversation.
+
+`oneshot` compares the first system message's hash, and a request with
+no system message counts as having the system message "none". A
+stateless domain's message counts never grow when each is ≤ the one
+before. Continuation is checked for every pair in a domain, which is
+O(n²) in the domain's request count; 5 000 requests of 100+ messages
+take about 0.3 s (release build).
 
 ### 7.6 Links and prefix
 
@@ -429,7 +450,8 @@ For each link (prev, cur):
     `history_rewritten`
   - otherwise `null`
 - **Compaction:** `history_rewritten` where cur's weight is less than
-  70% of prev's. This is marked `compaction: true`, and none of the
+  70% of prev's. Weights are cur's own; `prefix_tokens` uses cur's
+  weights too, since the prefix is part of cur's prompt. This is marked `compaction: true`, and none of the
   loss is charged to the client.
 - **Already sent** (for breaks that are not compactions): the tool block
   if its hash is the same, plus each message equal to prev's message at
@@ -438,7 +460,10 @@ For each link (prev, cur):
   share is (common prefix chars + common suffix chars) / chars, from the
   text in full mode, or from `head`/`tail` in digest mode (256 chars
   each when the hash matches, 0 when not). A message that moved (from
-  an insertion or removal before it) is not counted.
+  an insertion or removal before it) is not counted: an edited
+  message is one whose hash, and whose counterpart's hash, appear
+  nowhere else in the other request. The common prefix and suffix do
+  not overlap, and the share is taken over cur's message.
 
 ### 7.7 Reuse and cause
 
@@ -460,8 +485,12 @@ Only when the server reported reuse (`reused_tokens` known):
 
 ### 7.8 Loss
 
-Only when `prompt_tokens`, `evaluated_tokens` and prefill time are all
-known:
+Only for a turn with a link, and only when `prompt_tokens`,
+`reused_tokens`, `evaluated_tokens` and prefill time are all known.
+`reused` is part of the formula, so without it there is no loss (Ollama
+`/api/chat` has none, see 6.4). Such rows have `loss_measured: true`,
+and every other row `false`: `false` means "not measured", not "no
+loss".
 
 ```
 reusable = prefix                        if break_cause is null or compaction
@@ -470,6 +499,9 @@ lost     = clamp(reusable − reused, 0, evaluated)
 client   = min(lost, max(0, reusable − max(prefix, reused)))  if break_cause and not compaction, else 0
 external = lost − client                 only if cause ∈ {side_call, other_model, server_reset, undetermined}, else 0
 ```
+
+A `Loss` is only set when its tokens round to at least 1; on a row with
+`loss_measured: true`, a `null` loss means nothing was lost.
 
 `client` is charged to `break_cause`. `external` is charged to `cause`,
 and for `server_reset` and `undetermined` it is refined by where reuse
@@ -506,6 +538,7 @@ pub struct Row {
     pub predicted_reuse: Option<f64>, pub observed_reuse: Option<f64>, pub cause: Option<Cause>,
     pub lost_client: Option<Loss>, pub lost_external: Option<Loss>,
     pub side_calls_between: Vec<u64>, pub other_domains_between: Vec<u64>,
+    pub loss_measured: bool,
 }
 pub struct Loss { pub cause: String, pub tokens: u32, pub ms: Option<Measured<f64>> }
 pub struct Composition { system, tools, history, new_content: Measured<u32> }
@@ -513,7 +546,23 @@ pub struct Composition { system, tools, history, new_content: Measured<u32> }
 
 `history` = messages inside the prefix, minus the system messages;
 `new_content` = messages after the prefix. The first request of a
-session has no prefix, so all of it is `new_content`.
+session has no prefix, so all of it is `new_content`. `system` counts
+every system message, wherever it is. Side-calls and stateless rows
+have no prefix either.
+
+`turn` numbers the turns of a session from 1; it is `null` for
+side-calls and stateless rows.
+
+### 7.11 Tool usage
+
+Per tool name, over all rows: `offered` is the number of requests that
+offered it, `schema_tokens` the largest weight it had (server units),
+and `called` the number of distinct calls. Calls are read from the
+responses and from the assistant messages sent back in history, and
+deduplicated by call id. A call with no id (Ollama gives none) is only
+counted from the response, since the same call in history can't be
+matched to it. Calls to tools that were not offered are not counted.
+The list is sorted by name.
 
 ## 8. Findings
 
