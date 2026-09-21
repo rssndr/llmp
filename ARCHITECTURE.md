@@ -1,0 +1,636 @@
+# llmp — architecture
+
+This file says how llmp is built. `GOALS.md` says what it must do and
+what it must not. When the two disagree, `GOALS.md` wins, and this file
+gets fixed.
+
+## 1. Overview
+
+```
+client ──HTTP──► llmp proxy ──HTTP──► model server
+                     │
+                     ▼ Record (one per exchange)
+                   Sink ──► JSONL file / channel / callback
+                     
+Records ──► normalize ──► Exchange ──► table ──► Row[] ──► findings ──► Report
+                                          (pure, no I/O)
+```
+
+There are two halves:
+
+- **Capture** (`proxy`): an HTTP/1.1 reverse proxy. It forwards traffic
+  unchanged and emits one `Record` per request/response exchange.
+- **Analysis** (`analyze`): a pure function from records to a `Report`.
+  It does no I/O, and the same input always gives the same output.
+
+The only link between the two is the recording format (section 4). A
+host can use either half on its own.
+
+## 2. Crate layout
+
+```
+llmp/
+  Cargo.toml
+  src/
+    lib.rs           public API re-exports, analyze(), format versions
+    record.rs        Record and its parts, JSONL read/write, digest mode
+    measured.rs      Measured<T> and Source
+    hash.rs          FNV-1a 64, stable across platforms and versions
+    normalize/
+      mod.rs         Record -> Exchange, API detection
+      openai.rs      /v1/chat/completions request + response (+ SSE merge)
+      ollama.rs      /api/chat request + response (+ NDJSON merge)
+    table.rs         Exchange[] -> Row[] (sessions, side-calls, prefix, reuse, loss)
+    findings.rs      Row[] -> Finding[]
+    report.rs        Report assembly and the short text summary
+    proxy.rs         [feature net] reverse proxy, Sink trait, sinks
+    tokenize.rs      [feature net] optional token enrichment from server endpoints
+    main.rs          [feature cli] CLI
+  tests/
+    fixtures/<server>/*.jsonl   real recordings, one directory per server
+    *.rs                        integration and golden tests
+  docs/
+    format.md        recording and report formats (the contract)
+```
+
+### Cargo features
+
+| Feature | Enables | Dependencies |
+|---|---|---|
+| (none) | `analyze`, record I/O, normalization | `serde`, `serde_json` |
+| `net` | `proxy`, `tokenize` | `tokio`, `hyper` 1.x, `hyper-util`, `http-body-util`, `bytes` |
+| `cli` (default) | the `llmp` binary | `net` |
+
+A host that only analyses recordings uses
+`llmp = { version = "…", default-features = false }` and pulls in only
+serde.
+
+The crate uses Rust edition 2024, like hwprobe and modelfit. There is no
+CLI framework: arguments are parsed by hand, as in the sibling crates.
+
+## 3. Public API
+
+```rust
+pub const RECORD_VERSION: u32 = 1;
+pub const REPORT_VERSION: u32 = 1;
+
+pub fn analyze(records: &[Record], config: &Config) -> Report;
+pub fn read_jsonl(reader: impl BufRead) -> ReadResult;
+pub fn write_jsonl(writer: impl Write, record: &Record) -> io::Result<()>;
+
+pub struct ReadResult { pub records: Vec<Record>, pub bad_lines: Vec<BadLine> }
+
+pub struct Config {
+    pub session_gap_ms: u64,
+    pub thresholds: Thresholds,
+}
+impl Default for Config { … }
+
+#[cfg(feature = "net")]
+pub mod proxy {
+    pub struct ProxyConfig {
+        pub listen: SocketAddr,
+        pub upstream: SocketAddr,
+        pub body_mode: BodyMode,
+        pub max_body_bytes: usize,
+    }
+    pub trait Sink: Send + Sync + 'static { fn record(&self, record: Record); }
+    pub struct JsonlSink;
+    impl<F: Fn(Record) + Send + Sync + 'static> Sink for F {}
+    impl Sink for std::sync::mpsc::Sender<Record> {}
+    pub async fn serve(config: ProxyConfig, sink: impl Sink,
+                       shutdown: impl Future<Output = ()>) -> io::Result<()>;
+    pub fn serve_blocking(config: ProxyConfig, sink: impl Sink) -> io::Result<()>;
+}
+
+#[cfg(feature = "net")]
+pub mod tokenize {
+    pub fn enrich(records: &mut [Record], server: &Url) -> TokenizeResult;
+}
+```
+
+Every public type derives `Serialize` and `Deserialize`, plus `Debug`
+and `Clone`.
+
+## 4. Recording format (v1)
+
+The recording is JSON Lines: one `Record` per line, written when an
+exchange ends. Records carry `id`s in arrival order. Lines can reach the
+file out of `id` order, so readers must sort by `id`.
+
+```json
+{
+  "v": 1,
+  "id": 17,
+  "conn": 4,
+  "t_start_ms": 1788595135123,
+  "t_first_byte_ms": 1788595136548,
+  "t_end_ms": 1788595141002,
+  "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "headers": { "user-agent": "…", "content-type": "application/json" },
+    "body_bytes": 214512,
+    "body": { "…": "parsed JSON, when body_mode is full and the body is JSON" },
+    "body_text": null,
+    "digest": null
+  },
+  "response": {
+    "status": 200,
+    "headers": { "content-type": "text/event-stream" },
+    "stream": "sse",
+    "chunks": 412,
+    "body_bytes": 90211,
+    "truncated": false,
+    "body": { "…": "the response, with a stream merged into one JSON object" },
+    "body_text": null,
+    "digest": null
+  },
+  "error": null
+}
+```
+
+| Field | Rule |
+|---|---|
+| `id` | Increases per proxy process, starting at 1. |
+| `conn` | Id of the client's TCP connection. |
+| `t_*_ms` | Unix milliseconds. `t_first_byte_ms` is when the first response body byte arrived from upstream; `null` if none did. |
+| `headers` | Only `user-agent`, `content-type`, `content-length`, `transfer-encoding`. Never auth headers. |
+| `body` / `body_text` / `digest` | Exactly one is set, or all are `null` for an empty body. `body` is set when the body parses as JSON; `body_text` holds a non-JSON body as UTF-8 (lossy); `digest` is used in digest mode. |
+| `stream` | `"sse"`, `"ndjson"` or `null`. A streamed response is merged into a single object in `body` (section 6.3). |
+| `truncated` | `true` when the body was longer than `max_body_bytes`. The client still received the whole body. |
+| `error` | `null`, or one of `upstream_unreachable`, `upstream_reset`, `client_disconnected`, `timeout`, `body_too_large`. `response` may be partly filled. |
+
+### Digest mode
+
+In digest mode, bodies are replaced by what the analysis needs, and no
+message text is kept:
+
+```json
+"digest": {
+  "model": "qwen3.6-35b",
+  "params": { "max_tokens": 8, "response_format": false, "grammar": false, "stream": true },
+  "messages": [
+    { "role": "system", "hash": "9f2c…", "chars": 24011, "head": "a1b2…", "tail": "c3d4…",
+      "tool_calls": [], "tool_call_id": null, "name": null }
+  ],
+  "tools": [ { "name": "read_file", "hash": "…", "chars": 812 } ],
+  "tools_hash": "…",
+  "usage": { "…": "server usage and timings objects, verbatim" },
+  "output": { "content_chars": 311, "reasoning_chars": 2044, "tool_calls": ["read_file"] }
+}
+```
+
+`head` and `tail` are hashes of the first and last 256 characters. They
+let the analysis see that two versions of a message share their start or
+end without storing the text. When the full text is gone, the unchanged
+share of an edited message (section 7.6) is estimated from them.
+
+## 5. Measured values
+
+Every number in the report that could come from more than one place is
+a `Measured`:
+
+```rust
+pub struct Measured<T> { pub value: T, pub source: Source }
+pub enum Source { Server, Tokenizer, Proxy, Estimate }
+```
+
+It serialises as `{"value": 1234, "source": "server"}`. A value nobody
+measured is `Option::None`, which serialises as `null`. Never `0`.
+
+| Source | Meaning |
+|---|---|
+| `server` | Reported by the model server in its response. |
+| `tokenizer` | Counted by the server's tokenize endpoint (`tokenize::enrich`). |
+| `proxy` | Measured by the proxy's own clock. |
+| `estimate` | Characters ÷ 4, rounded up, at least 1 for non-empty text. |
+
+## 6. Normalization
+
+### 6.1 API detection
+
+Detection uses the request path only:
+
+| Path | API |
+|---|---|
+| `/v1/chat/completions` | `OpenAiChat` |
+| `/api/chat` | `OllamaChat` |
+| anything else | `Other`: counted in coverage, not analysed |
+
+### 6.2 `Exchange`
+
+```rust
+pub struct Exchange {
+    pub id: u64,
+    pub t_start_ms: i64,
+    pub api: Api,
+    pub model: String,
+    pub messages: Vec<Msg>,
+    pub tools: Vec<ToolDef>,
+    pub tools_hash: Option<String>,
+    pub params: Params,
+    pub counts: Counts,
+    pub output: Output,
+    pub ok: bool,
+}
+pub struct Msg { role, hash, chars, tokens: Option<Measured<u32>>, head, tail,
+                 tool_calls: Vec<ToolCall>, tool_call_id, name }
+pub struct Counts {
+    pub prompt_tokens: Option<Measured<u32>>,
+    pub completion_tokens: Option<Measured<u32>>,
+    pub reused_tokens: Option<Measured<u32>>,
+    pub evaluated_tokens: Option<Measured<u32>>,
+    pub prefill_ms: Option<Measured<f64>>,
+    pub decode_ms: Option<Measured<f64>>,
+    pub load_ms: Option<Measured<f64>>,
+}
+```
+
+A message's identity is its hash over role, content, tool calls (as
+canonical JSON), name and tool_call_id. In full mode the hash is
+computed from the body; in digest mode it is copied.
+
+### 6.3 Stream merging
+
+- **SSE** (`data: {…}` lines, `data: [DONE]`): concatenate `delta.content`,
+  `delta.reasoning_content` (also `delta.reasoning`), and merge
+  `delta.tool_calls` by index. Keep the last `usage` and `timings` seen.
+  The result has the shape of a non-streamed response.
+- **NDJSON** (Ollama): concatenate `message.content` and
+  `message.thinking`. Keep the counters from the final object
+  (`done: true`).
+- Skip lines that don't parse, and count them as `bad_chunks`.
+
+### 6.4 Server fields → `Counts`
+
+| Counts field | llama.cpp (`/v1/chat/completions`) | vLLM / LM Studio (OpenAI-compatible) | Ollama `/api/chat` | Ollama OpenAI-compatible |
+|---|---|---|---|---|
+| `prompt_tokens` | `usage.prompt_tokens` | `usage.prompt_tokens` | `prompt_eval_count` ⚠ | `usage.prompt_tokens` |
+| `completion_tokens` | `usage.completion_tokens` | `usage.completion_tokens` | `eval_count` | `usage.completion_tokens` |
+| `reused_tokens` | `timings.cache_n` | `usage.prompt_tokens_details.cached_tokens` ⚠ | — | — |
+| `evaluated_tokens` | `timings.prompt_n` | derived | `prompt_eval_count` ⚠ | — |
+| `prefill_ms` | `timings.prompt_ms` | proxy TTFT ⚠ | `prompt_eval_duration` / 1e6 | proxy TTFT ⚠ |
+| `decode_ms` | `timings.predicted_ms` | — | `eval_duration` / 1e6 | — |
+| `load_ms` | — | — | `load_duration` / 1e6 | — |
+
+⚠ marks a mapping that must be verified with a real recording from that
+server before v1 ships (work package W6). The table is a hypothesis
+until then.
+
+Derivation rules, applied in this order:
+
+1. If exactly one of `reused` / `evaluated` is known, and so is
+   `prompt_tokens`, derive the other as `prompt − known`. The derived
+   value takes the same source.
+2. **Proxy TTFT** (`t_first_byte_ms − t_start_ms`) is used as
+   `prefill_ms` only when the response was streamed and the server gave
+   no prefill time. Its source is `proxy`. It includes queueing, so it
+   is an upper bound.
+3. A non-streamed response's time to first byte covers the whole
+   generation. It is never used as prefill time.
+
+## 7. The table
+
+`table::build(&[Exchange], &Config) -> Table`. One `Row` per analysed
+exchange, in `t_start_ms` order (ties broken by `id`). Every later
+number reads from these rows.
+
+### 7.1 Which exchanges are analysed
+
+These are analysed: API `OpenAiChat` or `OllamaChat`, request parsed,
+response status 2xx. All others are counted in `coverage` under a
+reason, and get no row.
+
+### 7.2 Weights
+
+A message's weight is `tokens.value` when known, otherwise its estimate.
+The tool block's weight is the sum of the tool definitions' weights.
+The weights of one request are scaled to the server's `prompt_tokens`
+when that is known (`scale = prompt_tokens / Σweights`). All token
+figures in a row are in server units when the server gave a total.
+
+### 7.3 Domains and sessions
+
+- **Domain** = the `model` string of the request.
+- **Session**: consecutive requests of one domain, split where the gap
+  exceeds `session_gap_ms` (default 60 000).
+
+### 7.4 Side-calls
+
+A side-call is a request that runs beside the conversation, not part of
+it. Each row gets `kind`: `turn`, `side_call` or `stateless`.
+
+A request is a side-call when any one of these holds:
+
+| Shape | Condition |
+|---|---|
+| `summarise` | No tools, ≤ 3 messages, user text > 90% of all text and > 20 000 chars. |
+| `structured` | No tools, ≤ 3 messages, and `grammar`, `response_format`, or `0 < max_tokens ≤ 32`. |
+| `oneshot` | No tools; within its domain, no other request continues it and it continues none (7.5); its system message differs from every system message of the domain's continuing requests; and the domain has at least one continuing pair. |
+
+A **stateless domain** has ≥ 3 non-side-call requests, none of which
+continues the one before, and a message count that never grows. Its
+rows are `stateless`. They get no prefix analysis, because every
+request is new by design.
+
+### 7.5 Continuation
+
+Request B continues request A when A's messages are a prefix of B's.
+System messages are compared by role and position only. The last
+message of A may differ, because a client can append to the last
+assistant message.
+
+### 7.6 Links and prefix
+
+A **link** joins two consecutive `turn` rows of one session. Side-calls
+of the same domain between them are recorded as `side_calls_between`.
+Requests of other domains between them are recorded as
+`other_domains_between`.
+
+For each link (prev, cur):
+
+- **Tools first:** if `tools_hash` differs, the prefix is 0 and
+  `break_cause = tools_changed`.
+- Otherwise, walk the messages by index while their hashes are equal,
+  and sum the weights: this is `prefix_tokens`. Add the tool block's
+  weight.
+- `break_cause`:
+  - the walk stops inside the overlap: `system_changed` if that message
+    is a system message, otherwise `history_rewritten`
+  - cur is shorter than prev and matched up to its end:
+    `history_rewritten`
+  - otherwise `null`
+- **Compaction:** `history_rewritten` where cur's weight is less than
+  70% of prev's. This is marked `compaction: true`, and none of the
+  loss is charged to the client.
+- **Already sent** (for breaks that are not compactions): the tool block
+  if its hash is the same, plus each message equal to prev's message at
+  the same index, plus, for a message with the same role at the same
+  index that was edited, its weight × its unchanged share. The unchanged
+  share is (common prefix chars + common suffix chars) / chars, from the
+  text in full mode, or from `head`/`tail` in digest mode (256 chars
+  each when the hash matches, 0 when not). A message that moved (from
+  an insertion or removal before it) is not counted.
+
+### 7.7 Reuse and cause
+
+Only when the server reported reuse (`reused_tokens` known):
+
+- `predicted = prefix_tokens / prompt_tokens`
+- `observed = reused_tokens / prompt_tokens`
+- `gap = predicted − observed`, in percentage points
+- `cold = observed ≤ 5%`
+
+`cause` is the first rule that matches:
+
+1. `gap < −20` → `null` (the server reused more than predicted)
+2. `|gap| ≤ 20` → `structural` if `break_cause`, else `null`
+3. not `cold` → `structural` if `break_cause`, else `undetermined`
+4. `side_calls_between` not empty → `side_call`
+5. `other_domains_between` not empty → `other_model`
+6. otherwise → `server_reset`
+
+### 7.8 Loss
+
+Only when `prompt_tokens`, `evaluated_tokens` and prefill time are all
+known:
+
+```
+reusable = prefix                        if break_cause is null or compaction
+         = max(prefix, already_sent)     otherwise
+lost     = clamp(reusable − reused, 0, evaluated)
+client   = min(lost, max(0, reusable − max(prefix, reused)))  if break_cause and not compaction, else 0
+external = lost − client                 only if cause ∈ {side_call, other_model, server_reset, undetermined}, else 0
+```
+
+`client` is charged to `break_cause`. `external` is charged to `cause`,
+and for `server_reset` and `undetermined` it is refined by where reuse
+stopped:
+
+| Kind | Condition (`head` = tool block + leading system messages, in server units) |
+|---|---|
+| `server_empty` | `reused < 128` |
+| `server_head_only` | `reused ≤ head × 1.15` |
+| `server_rollback` | otherwise: reuse ended inside this conversation's history |
+
+### 7.9 Time
+
+```
+own_rate  = prefill_ms / evaluated                    (this request)
+bulk_rate = Σ prefill_ms / Σ evaluated                over the domain's requests with evaluated ≥ 50 and server-sourced prefill
+per_token = min(own_rate, bulk_rate)                  own_rate when no bulk rate exists
+lost_ms   = lost × per_token
+```
+
+`lost_ms` takes the source of `prefill_ms`, so a loss timed by proxy
+TTFT is reported as `proxy`.
+
+### 7.10 `Row`
+
+```rust
+pub struct Row {
+    pub id: u64, pub model: String, pub t_start_ms: i64,
+    pub kind: RowKind, pub side_call_shape: Option<Shape>,
+    pub session: u32, pub turn: Option<u32>,
+    pub counts: Counts,
+    pub composition: Composition,
+    pub prefix_tokens: Option<u32>, pub break_cause: Option<BreakCause>, pub compaction: bool,
+    pub predicted_reuse: Option<f64>, pub observed_reuse: Option<f64>, pub cause: Option<Cause>,
+    pub lost_client: Option<Loss>, pub lost_external: Option<Loss>,
+    pub side_calls_between: Vec<u64>, pub other_domains_between: Vec<u64>,
+}
+pub struct Loss { pub cause: String, pub tokens: u32, pub ms: Option<Measured<f64>> }
+pub struct Composition { system, tools, history, new_content: Measured<u32> }
+```
+
+`history` = messages inside the prefix, minus the system messages;
+`new_content` = messages after the prefix. The first request of a
+session has no prefix, so all of it is `new_content`.
+
+## 8. Findings
+
+Findings are typed data, with no prose advice. The host phrases them.
+
+```rust
+pub struct Finding {
+    pub kind: FindingKind,
+    pub model: Option<String>,
+    pub rows: Vec<u64>,
+    pub lost_tokens: Option<u32>,
+    pub lost_ms: Option<Measured<f64>>,
+    pub context_tokens: Option<u32>,
+    pub confidence: Confidence,
+    pub evidence: serde_json::Value,
+}
+```
+
+| Kind | Raised when | Size |
+|---|---|---|
+| `side_call_on_conversation_model` | A domain has both turns and side-calls | Loss of rows with cause `side_call` |
+| `prefix_break` (one per `break_cause`) | ≥ 25% of links in sessions of ≥ 3 requests break the prefix | Client loss |
+| `server_cache_loss` (one per kind) | ≥ 2 rows of that kind | External loss |
+| `other_model_eviction` | ≥ 2 rows with cause `other_model` | External loss |
+| `unused_tool` | A tool offered on requests and never called | Schema tokens per request |
+| `large_tool_schema` | One tool's schema > `thresholds.tool_schema_tokens` (800) | Tokens above the threshold |
+| `large_system_prompt` | System prompt > `thresholds.system_tokens` (800) | Tokens above the threshold |
+
+**Confidence.**
+
+- A finding that rests on server counters is `high` from 5 rows,
+  `medium` below that.
+- `unused_tool` rests on absence, so it is only as strong as the time
+  observed: `high` at ≥ 14 days and ≥ 5 sessions, `medium` at ≥ 7 days,
+  `low` otherwise.
+
+**Tool calls** are counted from the assistant `tool_calls` in responses
+and in re-sent history, deduplicated by call id.
+
+Findings are sorted by confidence, then `lost_ms`, then
+`context_tokens`.
+
+## 9. Report (v1)
+
+```json
+{
+  "v": 1,
+  "window": { "start_ms": 0, "end_ms": 0, "days": 3 },
+  "coverage": {
+    "records": 0, "analysed": 0,
+    "skipped": { "not_chat": 0, "error": 0, "non_2xx": 0, "unparsed": 0 },
+    "paths": { "/v1/models": 12 },
+    "bad_lines": 0,
+    "turns": 0, "turns_with_reuse": 0, "turns_with_timing": 0
+  },
+  "servers": [ { "api": "openai_chat", "fields": ["reused_tokens", "evaluated_tokens", "prefill_ms"] } ],
+  "time": {
+    "prefill_ms": { "value": 0, "source": "server" },
+    "lost_ms": { "value": 0, "source": "server" },
+    "lost_tokens": 0,
+    "by_cause": { "side_call": { "tokens": 0, "ms": { "value": 0, "source": "server" }, "rows": 0 } }
+  },
+  "composition": { "system": 0, "tools": 0, "history": 0, "new_content": 0 },
+  "tools": [ { "name": "", "schema_tokens": 0, "offered": 0, "called": 0 } ],
+  "findings": [],
+  "rows": []
+}
+```
+
+- `time.lost_ms` is `null` when no turn could be timed.
+- `servers[].fields` lists the `Counts` fields that server actually
+  reported in this recording. It tells the host which numbers exist
+  instead of leaving it to guess.
+
+### Short summary (CLI text)
+
+At most about 15 lines:
+
+1. time lost and the share of total prefill time
+2. the top three causes
+3. coverage in one line
+4. the top three findings as one-line labels
+
+The labels are defined once, in `report.rs`.
+
+## 10. CLI
+
+```
+llmp proxy --upstream HOST:PORT [--listen HOST:PORT] [--out FILE] [--digest] [--max-body BYTES]
+llmp analyze FILE... [--json] [--tokenize URL] [--gap-seconds N]
+llmp --version
+```
+
+- `--listen` defaults to `127.0.0.1:8080`. `--out` defaults to
+  `./llmp-<unix seconds>.jsonl`.
+- `proxy` prints one line when it starts (listen → upstream, output
+  file), then nothing until Ctrl+C, when it prints a one-line count.
+- `analyze` reads all files, sorts the records by
+  `(t_start_ms, file, id)`, and prints the short summary, or the full
+  report as JSON with `--json`.
+- Exit codes: `0` success, `1` runtime error, `2` usage error.
+
+## 11. Proxy design
+
+- tokio + hyper 1.x, HTTP/1.1, one task per connection, keep-alive
+  supported. The upstream client uses hyper's client with a
+  per-connection pool.
+- **The request body is read fully**, then forwarded unchanged. Local
+  chat bodies are at most a few MB.
+- **The response is streamed to the client as it arrives**, chunk by
+  chunk, and a copy of each chunk goes into the record buffer. The
+  client never waits on recording.
+- **Hop-by-hop headers are handled per RFC 9110.** All others, body
+  bytes and status go through unchanged.
+- **The record is emitted when the exchange ends:** on body end, error
+  or client disconnect. A failure still produces a record with `error`
+  set.
+- **The sink is called off the forwarding path.** `JsonlSink` writes
+  from a dedicated task through a bounded channel. A record is sent only
+  after the client has its whole response. When the channel is full, the
+  send waits instead of dropping the record: the wait can delay the next
+  request on that connection, but never a response already under way.
+
+## 12. Token enrichment (`tokenize`)
+
+Optional, and only in full mode. For each distinct message hash and tool
+block with no token count, the text is sent to the server's tokenize
+endpoint:
+
+- llama.cpp: `POST /tokenize {"content": …}`
+- Ollama: `POST /api/tokenize` where it exists
+
+Results are cached by hash and get source `tokenizer`. An unreachable
+endpoint produces a warning in `TokenizeResult` and leaves the
+estimates in place.
+
+## 13. Testing
+
+- **Unit tests** per module, including the rule tables in sections 6–8,
+  each with the edge cases named there.
+- **Invariant tests** over every fixture:
+  - every row has `lost ≤ evaluated`
+  - no `NaN`
+  - an unmeasured value is `null`
+  - a stream merges to the same `Counts` as the non-streamed response
+    for the same request
+- **Fixtures** are real recordings made with `llmp proxy`, in
+  `tests/fixtures/<server>/`: llama.cpp, Ollama (both APIs), LM Studio,
+  vLLM. Each directory has a `README.md` giving the server version, the
+  model and how it was produced. Every recording goes through a
+  redaction script before it is committed.
+- **Golden tests**: `analyze(fixture)` compared with a checked-in
+  `*.report.json`. A change to a golden file must be explained in the
+  commit.
+- **Proxy tests** against an in-process fake upstream: streamed,
+  non-streamed, chunked, keep-alive with several requests, upstream down,
+  client disconnect mid-stream.
+
+## 14. Code rules
+
+- No comments and no docstrings. Names carry meaning; the docs carry
+  the reasons.
+- No `unwrap()` outside tests. Errors are typed or `io::Error`.
+- `cargo fmt` and `cargo clippy -- -D warnings` pass.
+- Keep the public API small. Anything not in section 3 is `pub(crate)`.
+
+## 15. Work packages
+
+The packages marked "parallel" can run at the same time once W0 is
+merged. Each one owns its files and must not change the types that W0
+defines without a note in this file.
+
+| # | Package | Owns | Depends on | Done when |
+|---|---|---|---|---|
+| W0 | Skeleton and types | `Cargo.toml`, `lib.rs`, `record.rs`, `measured.rs`, `hash.rs`, all type definitions of sections 4–10 with `todo!()` bodies, `docs/format.md` | — | builds for all feature sets; JSONL round-trip test passes |
+| W1 | Proxy | `proxy.rs`, CLI `proxy` | W0 | the proxy tests in section 13 pass; a real client works through it |
+| W2 | Normalization | `normalize/*` | W0 | the section 6 tables are covered by unit tests; SSE and NDJSON merge tests pass |
+| W3 | Table | `table.rs` | W0 | the section 7 rules are covered by unit tests on synthetic `Exchange`s |
+| W4 | Findings, report, CLI analyze | `findings.rs`, `report.rs`, CLI `analyze` | W0 | `analyze` runs end to end on a synthetic recording |
+| W5 | Tokenize enrichment | `tokenize.rs`, `--tokenize` | W0 | works against llama.cpp; the fallback path is tested |
+| W6 | Real fixtures and golden tests | `tests/fixtures`, golden tests; corrections to the section 6.4 table | W1, W2, W3, W4 | one fixture per server; every ⚠ in 6.4 resolved |
+| W7 | README | `README.md` | W4 | install, the two commands, the library example, a link to `docs/format.md` |
+
+W1–W5 are parallel. W6 needs real servers: llama.cpp is available on
+the maintainer's machine; the others are recorded where they can be
+installed. Any server that can't be covered is listed as "unverified"
+in the README.
