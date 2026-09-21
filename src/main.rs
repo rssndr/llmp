@@ -9,6 +9,7 @@ use std::fs::File;
 use std::io::BufReader;
 
 use llmp::proxy::{self, BodyMode, JsonlSink, ProxyConfig, Sink};
+use llmp::tokenize;
 use llmp::{Config, Record, read_jsonl};
 
 const DEFAULT_LISTEN: &str = "127.0.0.1:8080";
@@ -167,10 +168,6 @@ fn analyze(args: &[String]) -> ExitCode {
         Ok(options) => options,
         Err(message) => return usage_error(&message),
     };
-    if options.tokenize.is_some() {
-        eprintln!("error: --tokenize is not implemented yet");
-        return ExitCode::from(1);
-    }
     let mut records = Vec::new();
     let mut bad_lines = 0u64;
     for (index, path) in options.files.iter().enumerate() {
@@ -190,7 +187,7 @@ fn analyze(args: &[String]) -> ExitCode {
     }
     records.sort_by_key(|(index, record)| (record.t_start_ms, *index, record.id));
     let renumber = options.files.len() > 1;
-    let records: Vec<Record> = records
+    let mut records: Vec<Record> = records
         .into_iter()
         .enumerate()
         .map(|(position, (_, mut record))| {
@@ -200,6 +197,16 @@ fn analyze(args: &[String]) -> ExitCode {
             record
         })
         .collect();
+    if let Some(server) = &options.tokenize {
+        let result = tokenize::enrich(&mut records, server);
+        for warning in &result.warnings {
+            eprintln!("warning: tokenize: {warning}");
+        }
+        eprintln!(
+            "llmp: counted tokens for {} texts at {server}",
+            result.counted
+        );
+    }
     let mut report = llmp::analyze(&records, &options.config);
     report.coverage.bad_lines = bad_lines;
     if options.json {

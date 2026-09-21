@@ -226,7 +226,9 @@ The reply is `choices[0].message`, or Ollama's `message`.
 
 Counts from the server's tokenize endpoint, keyed by message hash and by
 tool hash. They have source `tokenizer`. Only full recordings can be
-enriched.
+enriched. A message is counted from its text (content plus the
+canonical JSON of its tool calls), a tool from its canonical JSON,
+without the chat template's own tokens.
 
 ## Report (v1)
 

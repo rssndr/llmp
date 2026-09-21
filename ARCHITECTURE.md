@@ -759,15 +759,41 @@ llmp --version
 ## 12. Token enrichment (`tokenize`)
 
 Optional, and only in full mode. For each distinct message hash and tool
-block with no token count, the text is sent to the server's tokenize
-endpoint:
+definition with no token count, the text is sent to the server's
+tokenize endpoint:
 
-- llama.cpp: `POST /tokenize {"content": …}`
-- Ollama: `POST /api/tokenize` where it exists
+- llama.cpp: `POST /tokenize {"content": …, "add_special": false}`
+- Ollama: `POST /api/tokenize {"model": …, "text": …}` where it exists.
+  This request shape is a guess: current Ollama releases have no such
+  endpoint, so this path is unverified.
 
-Results are cached by hash and get source `tokenizer`. An unreachable
-endpoint produces a warning in `TokenizeResult` and leaves the
-estimates in place.
+The first text decides the endpoint: `/tokenize` is tried first, then
+`/api/tokenize`. A reply counts when it is 2xx with a `tokens` array; its
+length is the count. Results are cached by hash, written to each
+record's `tokens` (section 4), and get source `tokenizer`.
+
+- **Texts** are the ones the analysis uses: a message's text (content
+  plus the canonical JSON of its tool calls, see 4) and a tool's
+  canonical JSON. Empty texts count 0 and are not sent. The counts are
+  raw, without the chat template's tokens; the table scales every
+  request to the server's `prompt_tokens` anyway (7.2).
+- **Idempotent:** texts that already have a count are not sent again.
+- **Fallback:** a bad URL, an unreachable server or a server with
+  neither endpoint gives a warning in `TokenizeResult` and leaves the
+  estimates in place. A text the server refuses keeps its estimate and
+  is counted in a warning. If the connection is lost midway, the texts
+  counted so far are kept.
+- Digest-mode records have no text; they are skipped with a warning.
+  A recording with several models is counted with the one tokenizer
+  the server has, with a warning.
+- `enrich` is blocking. It runs its requests on its own thread with its
+  own runtime, so it can be called from inside an async host too.
+  Only `http://` URLs are accepted; a path in the URL is kept as a
+  prefix (`http://host/llama` → `/llama/tokenize`).
+
+`llmp analyze --tokenize URL` prints the warnings and the number of
+texts counted on stderr, then analyses the enriched records. Nothing is
+written back to the recording.
 
 ## 13. Testing
 
