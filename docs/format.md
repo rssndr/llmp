@@ -256,6 +256,8 @@ without the chat template's own tokens.
   "clients": [ { "client": "", "user_agent": "", "requests": 0, "conversations": 0, "tools": [] } ],
   "tools": [ { "client": "", "name": "", "schema_tokens": 0, "offered": 0, "called": 0 } ],
   "findings": [],
+  "windows": null,
+  "suggestions": [],
   "rows": []
 }
 ```
@@ -279,6 +281,8 @@ without the chat template's own tokens.
 | `clients` | Per client, in order of first request: its user-agent (`null` when none was sent), requests, conversations, and the tools it offered. |
 | `tools` | Per client and tool offered: schema size, requests that offered it, calls. |
 | `findings` | See Findings. |
+| `windows` | `null` unless `Config.windows` is set; then one rollup per calendar window (see Windowed aggregation). |
+| `suggestions` | See Suggestions. Always present, possibly empty. |
 | `rows` | The per-request table. Every other number in the report is computed from it. |
 
 `api` is `openai_chat`, `ollama_chat` or `other`.
@@ -359,7 +363,7 @@ are the keys of `time.by_cause`.
 | `server_cache_loss` | `kind`: `server_empty`, `server_head_only` or `server_rollback` |
 | `other_conversation_eviction` | `other_conversations` (count), `clients` involved |
 | `other_model_eviction` | `other_models` |
-| `unused_tool` | `tool`, `offered`, `days`, `sessions` |
+| `unused_tool` | `tool`, `offered`, `days`, `sessions`, `schema_tokens` |
 | `large_tool_schema` | `tool`, `schema_tokens`, `threshold` |
 | `large_system_prompt` | `system_tokens`, `threshold` |
 
@@ -374,3 +378,101 @@ about the server and have `client: null`. The tool findings have
 confidence, then `lost_ms`, then `context_tokens`. They are data: the
 host decides how to word them.
 
+
+### Windowed aggregation
+
+`windows` is `null` unless `Config.windows` (`day`, `week`, `month`) is
+set. Each rollup:
+
+```json
+{
+  "kind": "month",
+  "label": "2026-12",
+  "start_ms": 1764547200000,
+  "end_ms": 1767225600000,
+  "partial": false,
+  "rows": 43,
+  "sessions": 12,
+  "prefill_ms": { "value": 26640000.0, "source": "server" },
+  "lost_ms": { "value": 7560000.0, "source": "server" },
+  "lost_tokens": 180000,
+  "lost_share": 0.28,
+  "by_cause": { "system_changed": { "tokens": 90000, "ms": { "value": 3780000.0, "source": "server" }, "rows": 20 } }
+}
+```
+
+Attribution is row-level by `t_start_ms` (UTC): a row counts in the
+window containing its start, so a session spanning a boundary
+contributes to each window it touches. Day = UTC calendar day; week = a
+7-day bucket anchored at the Unix epoch, labelled by its start date;
+month = UTC calendar month. `lost_share` is `lost_ms / prefill_ms`,
+null when either side is unmeasured. `end_ms` is exclusive; `partial`
+marks windows extending beyond the observed span — the last bucket is
+always partial (the recording ends inside it), the first unless its
+first row starts exactly at the boundary. `by_cause` keys are the loss
+causes.
+
+### Suggestions
+
+```json
+{
+  "kind": "stabilize_prompt_tail",
+  "model": "qwen",
+  "client": "aider/0.86",
+  "rows": [3, 5, 9],
+  "savings_tokens": { "value": 12000, "source": "server" },
+  "savings_ms": {
+    "low": { "value": 5400.0, "source": "estimate" },
+    "high": { "value": 8100.0, "source": "estimate" }
+  },
+  "confidence": "high",
+  "additive": false,
+  "evidence": { "role": "system", "breaks": 7, "links": 20 }
+}
+```
+
+| Field | Rule |
+|---|---|
+| `kind` | `stabilize_prompt_tail`, `stabilize_system_prompt`, `volatile_prompt_content`, `remove_unused_tool`, `shrink_tool_schema`, `shrink_system_prompt`, `move_side_calls_off_model`. |
+| `savings_tokens` | Arithmetic on measured counts; `null` when not computable. |
+| `savings_ms` | A range: `low`/`high` are measured values. Estimated savings carry source `estimate`; a saving that is itself a measured loss keeps its measured source. `null` when not computable. |
+| `additive` | `false` on every counterfactual suggestion: the saving is an upper bound and savings overlap. Hosts cap summed savings at the measured total loss. |
+| `confidence` | The source finding's confidence, or the counter rule (rows with a measured loss) for detection classes. |
+| `evidence` | Per kind, see design.md §12. |
+
+Suggestions are typed data with no wording; the host words them.
+Sorted by `savings_ms.high` descending, then kind, model, client,
+evidence. `volatile_prompt_content` never fires on digest recordings.
+
+### Usage summary (format version 1)
+
+What `llmp usage-summary --json` prints; `v` is `USAGE_SUMMARY_VERSION`
+(1). The derived artifact the bench side consumes.
+
+```json
+{
+  "v": 1,
+  "window": { "start_ms": 0, "end_ms": 0, "days": 3.0 },
+  "models": [
+    {
+      "model": "qwen",
+      "requests": 123,
+      "ctx_tokens": { "p50": 1234, "p90": 5678, "p99": 9012, "max": 12345, "source": "server" },
+      "prefill_ms": { "value": 100000.0, "source": "server" },
+      "decode_ms": { "value": 140000.0, "source": "server" },
+      "prefill_share": 0.42,
+      "peak_parallel_conversations": 3
+    }
+  ]
+}
+```
+
+`ctx_tokens` holds nearest-rank percentiles of `prompt_tokens` over the
+rows that have it (null when none do); `source` is the weakest of the
+included values. `prefill_share` is `prefill / (prefill + decode)`,
+null when either side is unmeasured. `peak_parallel_conversations` is
+the maximum overlap of conversation intervals (first row's `t_start_ms`
+to last row's `t_start_ms` plus its `prefill_ms + decode_ms` when
+known) — an estimate, since rows carry no end time. Ends process before
+starts at equal timestamps, except a zero-length interval's own end
+(after starts), so a single untimed row still counts at its instant.

@@ -1,3 +1,5 @@
+mod doctor;
+
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -18,7 +20,9 @@ const DEFAULT_MAX_BODY: usize = 64 * 1024 * 1024;
 const USAGE: &str = "\
 usage:
   llmp proxy --upstream HOST:PORT [--listen HOST:PORT] [--out FILE] [--digest] [--max-body BYTES]
-  llmp analyze FILE... [--json] [--tokenize URL] [--gap-seconds N]
+  llmp analyze FILE... [--json] [--tokenize URL] [--gap-seconds N] [--windows day|week|month]
+  llmp doctor FILE... [--json] [--gap-seconds N]
+  llmp usage-summary FILE... [--json] [--gap-seconds N]
   llmp --version
 ";
 
@@ -35,6 +39,8 @@ fn main() -> ExitCode {
         }
         Some("proxy") => proxy(&args[1..]),
         Some("analyze") => analyze(&args[1..]),
+        Some("doctor") => doctor_cmd(&args[1..]),
+        Some("usage-summary") => usage_summary_cmd(&args[1..]),
         _ => {
             eprint!("{USAGE}");
             ExitCode::from(2)
@@ -163,21 +169,11 @@ struct AnalyzeOptions {
     config: Config,
 }
 
-fn analyze(args: &[String]) -> ExitCode {
-    let options = match analyze_options(args) {
-        Ok(options) => options,
-        Err(message) => return usage_error(&message),
-    };
+fn load_records(files: &[PathBuf]) -> Result<(Vec<Record>, u64), String> {
     let mut records = Vec::new();
     let mut bad_lines = 0u64;
-    for (index, path) in options.files.iter().enumerate() {
-        let file = match File::open(path) {
-            Ok(file) => file,
-            Err(e) => {
-                eprintln!("error: cannot open {}: {e}", path.display());
-                return ExitCode::from(1);
-            }
-        };
+    for (index, path) in files.iter().enumerate() {
+        let file = File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
         let read = read_jsonl(BufReader::new(file));
         for bad in &read.bad_lines {
             eprintln!("warning: {}:{}: {}", path.display(), bad.line, bad.error);
@@ -186,8 +182,8 @@ fn analyze(args: &[String]) -> ExitCode {
         records.extend(read.records.into_iter().map(|record| (index, record)));
     }
     records.sort_by_key(|(index, record)| (record.t_start_ms, *index, record.id));
-    let renumber = options.files.len() > 1;
-    let mut records: Vec<Record> = records
+    let renumber = files.len() > 1;
+    let records: Vec<Record> = records
         .into_iter()
         .enumerate()
         .map(|(position, (_, mut record))| {
@@ -197,6 +193,21 @@ fn analyze(args: &[String]) -> ExitCode {
             record
         })
         .collect();
+    Ok((records, bad_lines))
+}
+
+fn analyze(args: &[String]) -> ExitCode {
+    let options = match analyze_options(args) {
+        Ok(options) => options,
+        Err(message) => return usage_error(&message),
+    };
+    let (mut records, bad_lines) = match load_records(&options.files) {
+        Ok(loaded) => loaded,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::from(1);
+        }
+    };
     if let Some(server) = &options.tokenize {
         let result = tokenize::enrich(&mut records, server);
         for warning in &result.warnings {
@@ -247,6 +258,15 @@ fn analyze_options(args: &[String]) -> Result<AnalyzeOptions, String> {
                     .map_err(|_| format!("--gap-seconds: not a number of seconds: {raw}"))?;
                 options.config.session_gap_ms = seconds.saturating_mul(1000);
             }
+            "--windows" => {
+                let raw = value()?;
+                options.config.windows = Some(match raw {
+                    "day" => llmp::WindowKind::Day,
+                    "week" => llmp::WindowKind::Week,
+                    "month" => llmp::WindowKind::Month,
+                    _ => return Err(format!("--windows: expected day, week or month: {raw}")),
+                });
+            }
             flag if flag.starts_with("--") => return Err(format!("unknown argument: {flag}")),
             file => options.files.push(PathBuf::from(file)),
         }
@@ -255,4 +275,177 @@ fn analyze_options(args: &[String]) -> Result<AnalyzeOptions, String> {
         return Err("analyze needs at least one recording".into());
     }
     Ok(options)
+}
+
+struct ReadOptions {
+    files: Vec<PathBuf>,
+    json: bool,
+    config: Config,
+}
+
+fn read_options(args: &[String], command: &str) -> Result<ReadOptions, String> {
+    let mut options = ReadOptions {
+        files: Vec::new(),
+        json: false,
+        config: Config::default(),
+    };
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        let mut value = || {
+            rest.next()
+                .map(String::as_str)
+                .ok_or_else(|| format!("{arg} needs a value"))
+        };
+        match arg.as_str() {
+            "--json" => options.json = true,
+            "--gap-seconds" => {
+                let raw = value()?;
+                let seconds: u64 = raw
+                    .parse()
+                    .map_err(|_| format!("--gap-seconds: not a number of seconds: {raw}"))?;
+                options.config.session_gap_ms = seconds.saturating_mul(1000);
+            }
+            flag if flag.starts_with("--") => return Err(format!("unknown argument: {flag}")),
+            file => options.files.push(PathBuf::from(file)),
+        }
+    }
+    if options.files.is_empty() {
+        return Err(format!("{command} needs at least one recording"));
+    }
+    Ok(options)
+}
+
+fn doctor_cmd(args: &[String]) -> ExitCode {
+    let options = match read_options(args, "doctor") {
+        Ok(options) => options,
+        Err(message) => return usage_error(&message),
+    };
+    let (records, bad_lines) = match load_records(&options.files) {
+        Ok(loaded) => loaded,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::from(1);
+        }
+    };
+    let mut report = llmp::analyze(&records, &options.config);
+    report.coverage.bad_lines = bad_lines;
+    if options.json {
+        match serde_json::to_string_pretty(&report) {
+            Ok(json) => println!("{json}"),
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::from(1);
+            }
+        }
+    } else {
+        print!("{}", doctor::render(&report));
+    }
+    ExitCode::SUCCESS
+}
+
+fn usage_summary_cmd(args: &[String]) -> ExitCode {
+    let options = match read_options(args, "usage-summary") {
+        Ok(options) => options,
+        Err(message) => return usage_error(&message),
+    };
+    let (records, _) = match load_records(&options.files) {
+        Ok(loaded) => loaded,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::from(1);
+        }
+    };
+    let summary = llmp::summarize_usage(&records, &options.config);
+    if options.json {
+        match serde_json::to_string_pretty(&summary) {
+            Ok(json) => println!("{json}"),
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::from(1);
+            }
+        }
+    } else {
+        print!("{}", usage_summary_text(&summary));
+    }
+    ExitCode::SUCCESS
+}
+
+fn usage_summary_text(summary: &llmp::UsageSummary) -> String {
+    let mut lines = Vec::new();
+    let span = summary
+        .window
+        .map(|w| {
+            format!(
+                " over {}",
+                duration(w.end_ms.saturating_sub(w.start_ms) as f64)
+            )
+        })
+        .unwrap_or_default();
+    lines.push(format!(
+        "llmp usage-summary: {} models{span}",
+        summary.models.len()
+    ));
+    for model in &summary.models {
+        let ctx = match &model.ctx_tokens {
+            Some(ctx) => format!(
+                "ctx p50 {} / p90 {} / p99 {} / max {} ({})",
+                ctx.p50,
+                ctx.p90,
+                ctx.p99,
+                ctx.max,
+                source_name(ctx.source)
+            ),
+            None => "ctx not measured".into(),
+        };
+        let share = model
+            .prefill_share
+            .map(|s| format!("{:.0}% prefill", 100.0 * s))
+            .unwrap_or_else(|| "prefill share not measured".into());
+        lines.push(format!(
+            "  {}: {}, {}, {}, peak {} parallel conversations",
+            model.model,
+            plural(model.requests, "request"),
+            ctx,
+            share,
+            model.peak_parallel_conversations
+        ));
+    }
+    let mut text = lines.join("\n");
+    text.push('\n');
+    text
+}
+
+fn source_name(source: llmp::Source) -> &'static str {
+    match source {
+        llmp::Source::Server => "server",
+        llmp::Source::Tokenizer => "tokenizer",
+        llmp::Source::Proxy => "proxy",
+        llmp::Source::Estimate => "estimate",
+    }
+}
+
+fn duration(ms: f64) -> String {
+    let ms = ms.max(0.0);
+    if ms < 1000.0 {
+        return format!("{ms:.0} ms");
+    }
+    let seconds = ms / 1000.0;
+    if seconds < 60.0 {
+        return format!("{seconds:.1} s");
+    }
+    let total = seconds.round() as u64;
+    let (hours, minutes, seconds) = (total / 3600, total / 60 % 60, total % 60);
+    if hours > 0 {
+        format!("{hours}h {minutes}m")
+    } else {
+        format!("{minutes}m {seconds}s")
+    }
+}
+
+fn plural(n: u64, noun: &str) -> String {
+    if n == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{n} {noun}s")
+    }
 }

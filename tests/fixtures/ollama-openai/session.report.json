@@ -96,6 +96,7 @@
       "evidence": {
         "days": 0.00015733796296296297,
         "offered": 6,
+        "schema_tokens": 58,
         "sessions": 1,
         "tool": "write_file"
       }
@@ -112,6 +113,7 @@
       "evidence": {
         "days": 0.00015733796296296297,
         "offered": 6,
+        "schema_tokens": 49,
         "sessions": 1,
         "tool": "list_dir"
       }
@@ -131,6 +133,62 @@
         "clients": [
           "llmp-drive/1"
         ],
+        "shapes": {
+          "structured": 1
+        },
+        "side_calls": 1,
+        "turns_after_side_calls": 1
+      }
+    }
+  ],
+  "windows": null,
+  "suggestions": [
+    {
+      "kind": "remove_unused_tool",
+      "model": null,
+      "client": "llmp-drive/1",
+      "rows": [],
+      "savings_tokens": {
+        "value": 294,
+        "source": "estimate"
+      },
+      "savings_ms": null,
+      "confidence": "low",
+      "additive": false,
+      "evidence": {
+        "offered": 6,
+        "schema_tokens": 49,
+        "tool": "list_dir"
+      }
+    },
+    {
+      "kind": "remove_unused_tool",
+      "model": null,
+      "client": "llmp-drive/1",
+      "rows": [],
+      "savings_tokens": {
+        "value": 348,
+        "source": "estimate"
+      },
+      "savings_ms": null,
+      "confidence": "low",
+      "additive": false,
+      "evidence": {
+        "offered": 6,
+        "schema_tokens": 58,
+        "tool": "write_file"
+      }
+    },
+    {
+      "kind": "move_side_calls_off_model",
+      "model": "llmp-gemma",
+      "client": null,
+      "rows": [],
+      "savings_tokens": null,
+      "savings_ms": null,
+      "confidence": "low",
+      "additive": false,
+      "evidence": {
         "shapes": {
           "structured": 1
         },

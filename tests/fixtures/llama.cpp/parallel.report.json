@@ -197,6 +197,7 @@
       "evidence": {
         "days": 0.0002474189814814815,
         "offered": 7,
+        "schema_tokens": 60,
         "sessions": 2,
         "tool": "write_file"
       }
@@ -213,6 +214,7 @@
       "evidence": {
         "days": 0.0001715162037037037,
         "offered": 5,
+        "schema_tokens": 56,
         "sessions": 1,
         "tool": "write_file"
       }
@@ -229,6 +231,7 @@
       "evidence": {
         "days": 0.0002474189814814815,
         "offered": 7,
+        "schema_tokens": 51,
         "sessions": 2,
         "tool": "list_dir"
       }
@@ -245,6 +248,7 @@
       "evidence": {
         "days": 0.0001715162037037037,
         "offered": 5,
+        "schema_tokens": 48,
         "sessions": 1,
         "tool": "list_dir"
       }
@@ -261,8 +265,164 @@
       "evidence": {
         "days": 0.00016200231481481483,
         "offered": 5,
+        "schema_tokens": 36,
         "sessions": 1,
         "tool": "run_tests"
+      }
+    }
+  ],
+  "windows": null,
+  "suggestions": [
+    {
+      "kind": "remove_unused_tool",
+      "model": null,
+      "client": "llmp-drive/1 #1",
+      "rows": [],
+      "savings_tokens": {
+        "value": 420,
+        "source": "estimate"
+      },
+      "savings_ms": {
+        "low": {
+          "value": 129.52206152185647,
+          "source": "estimate"
+        },
+        "high": {
+          "value": 129.52206152185647,
+          "source": "estimate"
+        }
+      },
+      "confidence": "low",
+      "additive": false,
+      "evidence": {
+        "offered": 7,
+        "schema_tokens": 60,
+        "tool": "write_file"
+      }
+    },
+    {
+      "kind": "remove_unused_tool",
+      "model": null,
+      "client": "llmp-drive/1 #1",
+      "rows": [],
+      "savings_tokens": {
+        "value": 357,
+        "source": "estimate"
+      },
+      "savings_ms": {
+        "low": {
+          "value": 110.09375229357799,
+          "source": "estimate"
+        },
+        "high": {
+          "value": 110.09375229357799,
+          "source": "estimate"
+        }
+      },
+      "confidence": "low",
+      "additive": false,
+      "evidence": {
+        "offered": 7,
+        "schema_tokens": 51,
+        "tool": "list_dir"
+      }
+    },
+    {
+      "kind": "remove_unused_tool",
+      "model": null,
+      "client": "other-agent/2",
+      "rows": [],
+      "savings_tokens": {
+        "value": 280,
+        "source": "estimate"
+      },
+      "savings_ms": {
+        "low": {
+          "value": 77.37591160220994,
+          "source": "estimate"
+        },
+        "high": {
+          "value": 77.37591160220994,
+          "source": "estimate"
+        }
+      },
+      "confidence": "low",
+      "additive": false,
+      "evidence": {
+        "offered": 5,
+        "schema_tokens": 56,
+        "tool": "write_file"
+      }
+    },
+    {
+      "kind": "remove_unused_tool",
+      "model": null,
+      "client": "other-agent/2",
+      "rows": [],
+      "savings_tokens": {
+        "value": 240,
+        "source": "estimate"
+      },
+      "savings_ms": {
+        "low": {
+          "value": 66.32220994475138,
+          "source": "estimate"
+        },
+        "high": {
+          "value": 66.32220994475138,
+          "source": "estimate"
+        }
+      },
+      "confidence": "low",
+      "additive": false,
+      "evidence": {
+        "offered": 5,
+        "schema_tokens": 48,
+        "tool": "list_dir"
+      }
+    },
+    {
+      "kind": "remove_unused_tool",
+      "model": null,
+      "client": "llmp-drive/1 #2",
+      "rows": [],
+      "savings_tokens": {
+        "value": 180,
+        "source": "estimate"
+      },
+      "savings_ms": {
+        "low": {
+          "value": 52.420997830802605,
+          "source": "estimate"
+        },
+        "high": {
+          "value": 52.420997830802605,
+          "source": "estimate"
+        }
+      },
+      "confidence": "low",
+      "additive": false,
+      "evidence": {
+        "offered": 5,
+        "schema_tokens": 36,
+        "tool": "run_tests"
+      }
+    },
+    {
+      "kind": "move_side_calls_off_model",
+      "model": "gemma",
+      "client": null,
+      "rows": [],
+      "savings_tokens": null,
+      "savings_ms": null,
+      "confidence": "medium",
+      "additive": false,
+      "evidence": {
+        "shapes": {
+          "structured": 1
+        },
+        "side_calls": 1,
+        "turns_after_side_calls": 4
       }
     }
   ],

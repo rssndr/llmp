@@ -4,9 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::Config;
 use crate::measured::{Measured, Source};
 use crate::table::{BreakCause, Cause, Loss, Row, RowKind, Shape, Table};
+use crate::{Config, Thresholds};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Finding {
@@ -42,13 +42,6 @@ pub enum Confidence {
     Low,
 }
 
-const PREFIX_BREAK_SHARE: f64 = 0.25;
-const PREFIX_BREAK_MIN_SESSION: usize = 3;
-const MIN_ROWS: usize = 2;
-const HIGH_ROWS: usize = 5;
-const HIGH_DAYS: f64 = 14.0;
-const MEDIUM_DAYS: f64 = 7.0;
-const HIGH_SESSIONS: usize = 5;
 const DAY_MS: f64 = 86_400_000.0;
 
 #[derive(Default)]
@@ -79,15 +72,37 @@ pub(crate) fn add_ms(total: Option<Measured<f64>>, ms: Measured<f64>) -> Measure
 }
 
 pub(crate) fn find(table: &Table, config: &Config) -> Vec<Finding> {
+    let thresholds = &config.thresholds;
     let models: BTreeSet<&str> = table.rows.iter().map(|r| r.model.as_str()).collect();
     let by_id: BTreeMap<u64, &Row> = table.rows.iter().map(|r| (r.id, r)).collect();
     let mut findings = Vec::new();
     for model in models {
         let rows: Vec<&Row> = table.rows.iter().filter(|r| r.model == model).collect();
-        findings.extend(side_call_on_conversation_model(model, &rows));
-        findings.extend(server_cache_losses(model, &rows));
-        findings.extend(other_conversation_eviction(model, &rows, &by_id));
-        findings.extend(other_model_eviction(model, &rows, &by_id));
+        findings.extend(side_call_on_conversation_model(
+            model,
+            &rows,
+            thresholds.high_rows,
+        ));
+        findings.extend(server_cache_losses(
+            model,
+            &rows,
+            thresholds.min_rows,
+            thresholds.high_rows,
+        ));
+        findings.extend(other_conversation_eviction(
+            model,
+            &rows,
+            &by_id,
+            thresholds.min_rows,
+            thresholds.high_rows,
+        ));
+        findings.extend(other_model_eviction(
+            model,
+            &rows,
+            &by_id,
+            thresholds.min_rows,
+            thresholds.high_rows,
+        ));
         let clients: BTreeSet<&str> = rows.iter().map(|r| r.client.as_str()).collect();
         for client in clients {
             let mine: Vec<&Row> = rows
@@ -95,7 +110,7 @@ pub(crate) fn find(table: &Table, config: &Config) -> Vec<Finding> {
                 .copied()
                 .filter(|r| r.client == client)
                 .collect();
-            findings.extend(prefix_breaks(model, client, &mine));
+            findings.extend(prefix_breaks(model, client, &mine, thresholds));
             findings.extend(large_system_prompt(
                 model,
                 client,
@@ -104,7 +119,7 @@ pub(crate) fn find(table: &Table, config: &Config) -> Vec<Finding> {
             ));
         }
     }
-    findings.extend(tool_findings(table, config.thresholds.tool_schema_tokens));
+    findings.extend(tool_findings(table, thresholds));
     findings.sort_by(order);
     findings
 }
@@ -116,6 +131,7 @@ fn loss_finding(
     measured: usize,
     sum: LossSum,
     mut evidence: Map<String, Value>,
+    high_rows: u32,
 ) -> Finding {
     if sum.untimed > 0 {
         evidence.insert("untimed_rows".into(), Value::from(sum.untimed));
@@ -128,20 +144,20 @@ fn loss_finding(
         lost_tokens: (measured > 0).then(|| u32::try_from(sum.tokens).unwrap_or(u32::MAX)),
         lost_ms: sum.ms,
         context_tokens: None,
-        confidence: counter_confidence(measured),
+        confidence: counter_confidence(measured, high_rows),
         evidence: Value::Object(evidence),
     }
 }
 
-fn counter_confidence(measured: usize) -> Confidence {
+fn counter_confidence(measured: usize, high_rows: u32) -> Confidence {
     match measured {
         0 => Confidence::Low,
-        n if n < HIGH_ROWS => Confidence::Medium,
+        n if (n as u32) < high_rows => Confidence::Medium,
         _ => Confidence::High,
     }
 }
 
-fn side_call_on_conversation_model(model: &str, rows: &[&Row]) -> Option<Finding> {
+fn side_call_on_conversation_model(model: &str, rows: &[&Row], high_rows: u32) -> Option<Finding> {
     let side_calls: Vec<&Row> = rows
         .iter()
         .copied()
@@ -184,10 +200,16 @@ fn side_call_on_conversation_model(model: &str, rows: &[&Row]) -> Option<Finding
         measured,
         sum,
         object(evidence),
+        high_rows,
     ))
 }
 
-fn prefix_breaks(model: &str, client: &str, rows: &[&Row]) -> Vec<Finding> {
+fn prefix_breaks(
+    model: &str,
+    client: &str,
+    rows: &[&Row],
+    thresholds: &Thresholds,
+) -> Vec<Finding> {
     let mut session_sizes: BTreeMap<u32, usize> = BTreeMap::new();
     for row in rows {
         *session_sizes.entry(row.session).or_default() += 1;
@@ -201,7 +223,7 @@ fn prefix_breaks(model: &str, client: &str, rows: &[&Row]) -> Vec<Finding> {
                 && !r.new_conversation
                 && session_sizes
                     .get(&r.session)
-                    .is_some_and(|&n| n >= PREFIX_BREAK_MIN_SESSION)
+                    .is_some_and(|&n| n >= thresholds.prefix_break_min_session_rows as usize)
         })
         .collect();
     let mut findings = Vec::new();
@@ -216,7 +238,8 @@ fn prefix_breaks(model: &str, client: &str, rows: &[&Row]) -> Vec<Finding> {
             .filter(|r| r.break_cause == Some(cause) && !r.compaction)
             .collect();
         let share = broken.len() as f64 / links.len().max(1) as f64;
-        if broken.is_empty() || share < PREFIX_BREAK_SHARE {
+        let share_bp = broken.len() as u64 * 10_000 / links.len().max(1) as u64;
+        if broken.is_empty() || share_bp < u64::from(thresholds.prefix_break_share_bp) {
             continue;
         }
         let mut sum = LossSum::default();
@@ -236,12 +259,13 @@ fn prefix_breaks(model: &str, client: &str, rows: &[&Row]) -> Vec<Finding> {
             broken.iter().filter(|r| r.loss_measured).count(),
             sum,
             object(evidence),
+            thresholds.high_rows,
         ));
     }
     findings
 }
 
-fn server_cache_losses(model: &str, rows: &[&Row]) -> Vec<Finding> {
+fn server_cache_losses(model: &str, rows: &[&Row], min_rows: u32, high_rows: u32) -> Vec<Finding> {
     ["server_empty", "server_head_only", "server_rollback"]
         .into_iter()
         .filter_map(|kind| {
@@ -250,7 +274,7 @@ fn server_cache_losses(model: &str, rows: &[&Row]) -> Vec<Finding> {
                 .copied()
                 .filter(|r| r.lost_external.as_ref().is_some_and(|l| l.cause == kind))
                 .collect();
-            if hit.len() < MIN_ROWS {
+            if hit.len() < min_rows as usize {
                 return None;
             }
             let mut sum = LossSum::default();
@@ -264,6 +288,7 @@ fn server_cache_losses(model: &str, rows: &[&Row]) -> Vec<Finding> {
                 hit.len(),
                 sum,
                 object(json!({ "kind": kind })),
+                high_rows,
             ))
         })
         .collect()
@@ -273,13 +298,15 @@ fn other_conversation_eviction(
     model: &str,
     rows: &[&Row],
     by_id: &BTreeMap<u64, &Row>,
+    min_rows: u32,
+    high_rows: u32,
 ) -> Option<Finding> {
     let hit: Vec<&Row> = rows
         .iter()
         .copied()
         .filter(|r| r.cause == Some(Cause::OtherConversation))
         .collect();
-    if hit.len() < MIN_ROWS {
+    if hit.len() < min_rows as usize {
         return None;
     }
     let mut sum = LossSum::default();
@@ -305,6 +332,7 @@ fn other_conversation_eviction(
         hit.iter().filter(|r| r.loss_measured).count(),
         sum,
         object(json!({ "other_conversations": conversations.len(), "clients": clients })),
+        high_rows,
     ))
 }
 
@@ -312,13 +340,15 @@ fn other_model_eviction(
     model: &str,
     rows: &[&Row],
     by_id: &BTreeMap<u64, &Row>,
+    min_rows: u32,
+    high_rows: u32,
 ) -> Option<Finding> {
     let hit: Vec<&Row> = rows
         .iter()
         .copied()
         .filter(|r| r.cause == Some(Cause::OtherModel))
         .collect();
-    if hit.len() < MIN_ROWS {
+    if hit.len() < min_rows as usize {
         return None;
     }
     let mut sum = LossSum::default();
@@ -337,6 +367,7 @@ fn other_model_eviction(
         hit.iter().filter(|r| r.loss_measured).count(),
         sum,
         object(json!({ "other_models": others })),
+        high_rows,
     ))
 }
 
@@ -374,7 +405,7 @@ fn server_sized(row: &Row) -> bool {
     row.counts.prompt_tokens.is_some() || row.composition.system.source == Source::Tokenizer
 }
 
-fn tool_findings(table: &Table, threshold: u32) -> Vec<Finding> {
+fn tool_findings(table: &Table, thresholds: &Thresholds) -> Vec<Finding> {
     let mut findings = Vec::new();
     for tool in &table.tools {
         let rows: Vec<&Row> = table
@@ -397,9 +428,11 @@ fn tool_findings(table: &Table, threshold: u32) -> Vec<Finding> {
             .map(|r| r.session)
             .collect::<BTreeSet<_>>()
             .len();
-        let absence = if days >= HIGH_DAYS && sessions >= HIGH_SESSIONS {
+        let absence = if days >= f64::from(thresholds.high_days)
+            && sessions >= thresholds.high_sessions as usize
+        {
             Confidence::High
-        } else if days >= MEDIUM_DAYS {
+        } else if days >= f64::from(thresholds.medium_days) {
             Confidence::Medium
         } else {
             Confidence::Low
@@ -414,10 +447,10 @@ fn tool_findings(table: &Table, threshold: u32) -> Vec<Finding> {
                 lost_ms: None,
                 context_tokens: Some(tool.schema_tokens),
                 confidence: absence,
-                evidence: json!({ "tool": tool.name, "offered": tool.offered, "days": days, "sessions": sessions }),
+                evidence: json!({ "tool": tool.name, "offered": tool.offered, "days": days, "sessions": sessions, "schema_tokens": tool.schema_tokens }),
             });
         }
-        if tool.schema_tokens > threshold {
+        if tool.schema_tokens > thresholds.tool_schema_tokens {
             findings.push(Finding {
                 kind: FindingKind::LargeToolSchema,
                 model: None,
@@ -425,9 +458,9 @@ fn tool_findings(table: &Table, threshold: u32) -> Vec<Finding> {
                 rows: Vec::new(),
                 lost_tokens: None,
                 lost_ms: None,
-                context_tokens: Some(tool.schema_tokens - threshold),
+                context_tokens: Some(tool.schema_tokens - thresholds.tool_schema_tokens),
                 confidence: if exact { Confidence::High } else { Confidence::Medium },
-                evidence: json!({ "tool": tool.name, "schema_tokens": tool.schema_tokens, "threshold": threshold }),
+                evidence: json!({ "tool": tool.name, "schema_tokens": tool.schema_tokens, "threshold": thresholds.tool_schema_tokens }),
             });
         }
     }

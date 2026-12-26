@@ -134,6 +134,7 @@
       "evidence": {
         "days": 0.00015944444444444445,
         "offered": 7,
+        "schema_tokens": 60,
         "sessions": 2,
         "tool": "write_file"
       }
@@ -150,8 +151,83 @@
       "evidence": {
         "days": 0.00015944444444444445,
         "offered": 7,
+        "schema_tokens": 51,
         "sessions": 2,
         "tool": "list_dir"
+      }
+    }
+  ],
+  "windows": null,
+  "suggestions": [
+    {
+      "kind": "remove_unused_tool",
+      "model": null,
+      "client": "llmp-drive/1",
+      "rows": [],
+      "savings_tokens": {
+        "value": 420,
+        "source": "estimate"
+      },
+      "savings_ms": {
+        "low": {
+          "value": 435.51966250917104,
+          "source": "estimate"
+        },
+        "high": {
+          "value": 435.51966250917104,
+          "source": "estimate"
+        }
+      },
+      "confidence": "low",
+      "additive": false,
+      "evidence": {
+        "offered": 7,
+        "schema_tokens": 60,
+        "tool": "write_file"
+      }
+    },
+    {
+      "kind": "remove_unused_tool",
+      "model": null,
+      "client": "llmp-drive/1",
+      "rows": [],
+      "savings_tokens": {
+        "value": 357,
+        "source": "estimate"
+      },
+      "savings_ms": {
+        "low": {
+          "value": 370.19171313279537,
+          "source": "estimate"
+        },
+        "high": {
+          "value": 370.19171313279537,
+          "source": "estimate"
+        }
+      },
+      "confidence": "low",
+      "additive": false,
+      "evidence": {
+        "offered": 7,
+        "schema_tokens": 51,
+        "tool": "list_dir"
+      }
+    },
+    {
+      "kind": "move_side_calls_off_model",
+      "model": "gemma",
+      "client": null,
+      "rows": [],
+      "savings_tokens": null,
+      "savings_ms": null,
+      "confidence": "medium",
+      "additive": false,
+      "evidence": {
+        "shapes": {
+          "structured": 1
+        },
+        "side_calls": 1,
+        "turns_after_side_calls": 1
       }
     }
   ],

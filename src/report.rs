@@ -2,12 +2,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::Config;
 use crate::REPORT_VERSION;
 use crate::findings::{Confidence, Finding, FindingKind, add_ms};
 use crate::measured::{Measured, Source};
 use crate::normalize::{Api, Normalized, SkipReason};
 use crate::record::Record;
+use crate::suggestions::{Suggestion, suggest};
 use crate::table::{Client, Row, RowKind, Table, ToolUsage};
+use crate::windows::{WindowRollup, rollups};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Report {
@@ -20,6 +23,8 @@ pub struct Report {
     pub clients: Vec<Client>,
     pub tools: Vec<ToolUsage>,
     pub findings: Vec<Finding>,
+    pub windows: Option<Vec<WindowRollup>>,
+    pub suggestions: Vec<Suggestion>,
     pub rows: Vec<Row>,
 }
 
@@ -96,13 +101,17 @@ const DAY_MS: f64 = 86_400_000.0;
 const SUMMARY_CAUSES: usize = 3;
 const SUMMARY_FINDINGS: usize = 3;
 const SUMMARY_CLIENTS: usize = 3;
+const SUMMARY_WINDOWS: usize = 6;
 
 pub(crate) fn assemble(
     records: &[Record],
     normalized: &Normalized,
     table: Table,
     findings: Vec<Finding>,
+    config: &Config,
 ) -> Report {
+    let suggestions = suggest(&normalized.exchanges, &table, &findings, config);
+    let windows = config.windows.map(|kind| rollups(&table.rows, kind));
     let window = match (
         records.iter().map(|r| r.t_start_ms).min(),
         records.iter().map(|r| r.t_end_ms.max(r.t_start_ms)).max(),
@@ -124,6 +133,8 @@ pub(crate) fn assemble(
         clients: table.clients,
         tools: table.tools,
         findings,
+        windows,
+        suggestions,
         rows: table.rows,
     }
 }
@@ -312,6 +323,42 @@ impl Report {
             lines.push(format!("  by cause: {}", top.join(" · ")));
         }
         lines.push(self.coverage_line());
+        if let Some(windows) = &self.windows {
+            let kind = windows.first().map(|w| match w.kind {
+                crate::WindowKind::Day => "day",
+                crate::WindowKind::Week => "week",
+                crate::WindowKind::Month => "month",
+            });
+            if let Some(kind) = kind {
+                lines.push(format!("windows ({kind}):"));
+                for w in windows.iter().take(SUMMARY_WINDOWS) {
+                    let partial = if w.partial { " (partial)" } else { "" };
+                    match (w.lost_ms, w.prefill_ms) {
+                        (Some(lost), Some(prefill)) if prefill.value > 0.0 => lines.push(format!(
+                            "  {}: {}, lost {} of {} prefill ({:.0}%){}",
+                            w.label,
+                            plural(w.rows, "request"),
+                            duration(lost.value),
+                            duration(prefill.value),
+                            100.0 * lost.value / prefill.value,
+                            partial
+                        )),
+                        _ => lines.push(format!(
+                            "  {}: {}{}",
+                            w.label,
+                            plural(w.rows, "request"),
+                            partial
+                        )),
+                    }
+                }
+                if windows.len() > SUMMARY_WINDOWS {
+                    lines.push(format!(
+                        "  … {} more with --json",
+                        windows.len() - SUMMARY_WINDOWS
+                    ));
+                }
+            }
+        }
         if !self.findings.is_empty() {
             lines.push("findings:".into());
             for finding in self.findings.iter().take(SUMMARY_FINDINGS) {

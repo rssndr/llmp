@@ -339,7 +339,11 @@ not offer are ignored.
 ## 7. Findings and report
 
 Findings are typed data for the host to rank, word and act on; llmp
-gives no advice.
+gives no advice. (The planned `llmp doctor` CLI — `deepening.md` — is a
+host built on the same typed data; the library and report stay
+advice-free.) Every threshold below lives in `Config::Thresholds`
+(defaults unchanged), so the static severity rules are tunable data
+rather than fixed constants.
 
 | Kind | Raised when | Size |
 |---|---|---|
@@ -377,8 +381,9 @@ not lines, so the caller that read the file sets `coverage.bad_lines`.
 The **summary** is at most about 15 lines: turns and conversations, the
 clients when there is more than one (and each client-scoped finding then
 names its client), time lost and its share of prefill, the top three
-causes, coverage, the top three findings. Its
-labels are defined once, in `report.rs`.
+causes, coverage, the window rollups when `Config.windows` is set (up to
+six, each with its lost share and partial flag), the top three findings.
+Its labels are defined once, in `report.rs`.
 
 **CLI.** `analyze` sorts records by `(t_start_ms, file, id)`. Ids restart
 at 1 in every recording, so with several files the records are
@@ -457,3 +462,106 @@ a URL path is kept as a prefix.
   feature sets. The public API is what `lib.rs` re-exports; everything
   else is `pub(crate)`.
 
+
+## 11. Windowed aggregation
+
+`Config.windows` (`None`, `day`, `week`, `month`; CLI `--windows`) adds
+`report.windows`: rollups of the existing loss rows over calendar
+windows. No new estimation — every number reads from the rows.
+
+- **Attribution is row-level by `t_start_ms`** (UTC): a row counts in
+  the window containing its start. A session spanning a boundary
+  contributes rows to each window it touches; nothing is split or
+  double-counted.
+- **Buckets:** day = UTC calendar day, labelled `2026-12-26`; week = a
+  7-day bucket anchored at the Unix epoch (1970-01-01, a Thursday),
+  labelled by its start date; month = UTC calendar month, labelled
+  `2026-12`.
+- **Totals are always paired with a share:** each rollup carries
+  `prefill_ms`, `lost_ms`, `lost_tokens`, `lost_share` =
+  `lost_ms / prefill_ms` (null when either side is unmeasured), and
+  `by_cause` with the same keys as `time.by_cause`. A bare total grows
+  with usage and is not comparable across windows.
+- `partial` is true when the window extends beyond the observed span
+  (the first or last row's `t_start_ms`), so edge windows are not read
+  as full ones. `end_ms` is exclusive, so the last bucket is always
+  partial (the recording ends inside it) and the first bucket is
+  partial unless the first row starts exactly at its boundary.
+- Every bucket from the first to the last row's bucket is emitted,
+  including empty ones, so the series is contiguous.
+- `report.windows` is `null` when `Config.windows` is `None`.
+
+## 12. Suggestions (analytic counterfactuals)
+
+`suggest(exchanges, table, findings, config) -> Vec<Suggestion>` is
+pure and deterministic: sorted by `savings_ms.high` descending, then
+kind, model, client, evidence. A `Suggestion` is typed data with **no
+wording** — the host words it (`llmp doctor` is the shipped host);
+wording never quotes message text, so digest and full mode produce
+identical output.
+
+- `savings_tokens` is `Measured<u32>`: arithmetic on measured counts.
+  `savings_ms` is a `SavingsRange { low, high }`, both `Measured<f64>`.
+- **Pricing** reuses §6.5's rates. For counterfactual reusable tokens
+  `T_i` on rows `i` of one model: `own_i = prefill_ms / evaluated_tokens`
+  when both are known, else the bulk rate; `bulk` = Σprefill/Σevaluated
+  over the model's rows with ≥ 50 evaluated tokens and a server-sourced
+  prefill. `low = Σ T_i × min(own_i, bulk)`, `high = Σ T_i × max(own_i,
+  bulk)`. Every estimated `savings_ms` has source `estimate`; a saving
+  that is itself a measured loss keeps its measured source.
+- **Non-additivity:** every counterfactual suggestion carries
+  `additive: false` — its saving is an upper bound and savings overlap.
+  The host caps summed savings at the measured total loss. A true joint
+  counterfactual ("all fixes applied") is deferred.
+- Tool suggestions carry no model (tool findings have none); their ms
+  are priced at the client's aggregate bulk rate over all its models,
+  same ≥ 50 rule.
+- `confidence` is the source finding's confidence; the new detection
+  classes use the §7 counter rule (rows with a measured loss).
+- `savings_tokens` for loss-based classes carries the weakest
+  `prefill_ms` source among the contributing rows (fallback
+  `estimate`); when no contributing row has a loss, savings are `null`
+  — not measured is not zero. `move_side_calls_off_model` still emits
+  when the finding fires at size 0, with null savings.
+- `volatile_prompt_content`'s population is the rows table.rs
+  classified `system_changed` (continue-links only: fresh
+  new-conversation links get no `break_cause`, and compactions are
+  `history_rewritten`), gated on ≥ 2 matching breaks.
+
+| Kind | Detection | Evidence keys | Digest mode |
+|---|---|---|---|
+| `stabilize_prompt_tail` | in the `prefix_break` link population, breaks where the changed system message keeps its `head` hash but changes its `tail`; ≥ 2 breaks and ≥ `prefix_break_share_bp` of links | `role`, `breaks`, `links` | yes |
+| `stabilize_system_prompt` | `prefix_break` findings with `break_cause: system_changed`, excluding tail-only breaks; saving = Σ `lost_client` of those rows, priced | `break_cause`, `broken`, `links` | yes (rougher) |
+| `volatile_prompt_content` | full mode only (`Msg.text`): among `system_changed` breaks, the changed system message matches a date/time-like pattern (ISO 8601 date, `HH:MM[:SS]`, weekday or month name, "today"/"tomorrow"/"yesterday"); ≥ 2 matching breaks | `pattern`, `breaks` | no |
+| `remove_unused_tool` | `unused_tool` findings; `savings_tokens = schema_tokens × offered` | `tool`, `offered`, `schema_tokens` | yes |
+| `shrink_tool_schema` | `large_tool_schema` findings; `savings_tokens = (schema_tokens − threshold) × offered` | `tool`, `schema_tokens`, `threshold`, `offered` | yes |
+| `shrink_system_prompt` | `large_system_prompt` findings; `savings_tokens = Σ (composition.system − threshold)` over the finding's rows | `system_tokens`, `threshold`, `rows` | yes |
+| `move_side_calls_off_model` | `side_call_on_conversation_model` findings; saving = Σ `lost_external` of turns with cause `side_call`, priced | `side_calls`, `turns_after_side_calls`, `shapes` | yes |
+
+Digest-mode limit, stated up front: full and digest recordings can
+differ in client-loss size (§6.3) and in which classes fire;
+`volatile_prompt_content` never fires in digest mode.
+
+## 13. Usage summary
+
+`summarize(rows) -> UsageSummary` (format version
+`USAGE_SUMMARY_VERSION` = 1; CLI `llmp usage-summary FILE... [--json]`)
+is the derived artifact the bench side consumes (deepening.md,
+Interface). `window` spans the rows' first to last `t_start_ms` (rows
+carry no end time). Per model:
+
+- `requests`, and `ctx_tokens`: percentiles p50/p90/p99/max of
+  `counts.prompt_tokens` over the rows that have it — nearest-rank on
+  the sorted values, `source` the weakest of the included values, null
+  when no row has `prompt_tokens`.
+- `prefill_ms` / `decode_ms` totals (`Measured`, weakest source) and
+  `prefill_share = prefill / (prefill + decode)` when both are known.
+- `peak_parallel_conversations`: the maximum overlap of conversation
+  intervals, where a conversation's interval runs from its first row's
+  `t_start_ms` to its last row's `t_start_ms` plus that row's
+  `prefill_ms + decode_ms` when known (else 0). An estimate — rows
+  carry no end time — and documented as such. At equal timestamps ends
+  are processed before starts (half-open intervals), except a
+  zero-length interval's own end, which is processed after starts: a
+  single untimed row still counts as one open conversation at its
+  instant, so a model with requests never reports a peak of 0.

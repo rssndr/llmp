@@ -253,6 +253,7 @@
       "evidence": {
         "days": 0.0002782986111111111,
         "offered": 7,
+        "schema_tokens": 60,
         "sessions": 2,
         "tool": "write_file"
       }
@@ -269,6 +270,7 @@
       "evidence": {
         "days": 0.00019361111111111112,
         "offered": 5,
+        "schema_tokens": 56,
         "sessions": 1,
         "tool": "write_file"
       }
@@ -285,6 +287,7 @@
       "evidence": {
         "days": 0.0002782986111111111,
         "offered": 7,
+        "schema_tokens": 51,
         "sessions": 2,
         "tool": "list_dir"
       }
@@ -301,6 +304,7 @@
       "evidence": {
         "days": 0.00019361111111111112,
         "offered": 5,
+        "schema_tokens": 48,
         "sessions": 1,
         "tool": "list_dir"
       }
@@ -317,7 +321,177 @@
       "evidence": {
         "days": 0.00018238425925925925,
         "offered": 5,
+        "schema_tokens": 36,
         "sessions": 1,
+        "tool": "run_tests"
+      }
+    }
+  ],
+  "windows": null,
+  "suggestions": [
+    {
+      "kind": "remove_unused_tool",
+      "model": null,
+      "client": "llmp-drive/1 #1",
+      "rows": [],
+      "savings_tokens": {
+        "value": 420,
+        "source": "estimate"
+      },
+      "savings_ms": {
+        "low": {
+          "value": 114.91402545210984,
+          "source": "estimate"
+        },
+        "high": {
+          "value": 114.91402545210984,
+          "source": "estimate"
+        }
+      },
+      "confidence": "low",
+      "additive": false,
+      "evidence": {
+        "offered": 7,
+        "schema_tokens": 60,
+        "tool": "write_file"
+      }
+    },
+    {
+      "kind": "move_side_calls_off_model",
+      "model": "gemma",
+      "client": null,
+      "rows": [
+        8
+      ],
+      "savings_tokens": {
+        "value": 403,
+        "source": "server"
+      },
+      "savings_ms": {
+        "low": {
+          "value": 106.00932675438595,
+          "source": "estimate"
+        },
+        "high": {
+          "value": 109.55351451598132,
+          "source": "estimate"
+        }
+      },
+      "confidence": "medium",
+      "additive": false,
+      "evidence": {
+        "shapes": {
+          "structured": 1
+        },
+        "side_calls": 1,
+        "turns_after_side_calls": 4
+      }
+    },
+    {
+      "kind": "remove_unused_tool",
+      "model": null,
+      "client": "llmp-drive/1 #1",
+      "rows": [],
+      "savings_tokens": {
+        "value": 357,
+        "source": "estimate"
+      },
+      "savings_ms": {
+        "low": {
+          "value": 97.67692163429336,
+          "source": "estimate"
+        },
+        "high": {
+          "value": 97.67692163429336,
+          "source": "estimate"
+        }
+      },
+      "confidence": "low",
+      "additive": false,
+      "evidence": {
+        "offered": 7,
+        "schema_tokens": 51,
+        "tool": "list_dir"
+      }
+    },
+    {
+      "kind": "remove_unused_tool",
+      "model": null,
+      "client": "other-agent/2",
+      "rows": [],
+      "savings_tokens": {
+        "value": 280,
+        "source": "estimate"
+      },
+      "savings_ms": {
+        "low": {
+          "value": 75.2838874680307,
+          "source": "estimate"
+        },
+        "high": {
+          "value": 75.2838874680307,
+          "source": "estimate"
+        }
+      },
+      "confidence": "low",
+      "additive": false,
+      "evidence": {
+        "offered": 5,
+        "schema_tokens": 56,
+        "tool": "write_file"
+      }
+    },
+    {
+      "kind": "remove_unused_tool",
+      "model": null,
+      "client": "other-agent/2",
+      "rows": [],
+      "savings_tokens": {
+        "value": 240,
+        "source": "estimate"
+      },
+      "savings_ms": {
+        "low": {
+          "value": 64.52904640116917,
+          "source": "estimate"
+        },
+        "high": {
+          "value": 64.52904640116917,
+          "source": "estimate"
+        }
+      },
+      "confidence": "low",
+      "additive": false,
+      "evidence": {
+        "offered": 5,
+        "schema_tokens": 48,
+        "tool": "list_dir"
+      }
+    },
+    {
+      "kind": "remove_unused_tool",
+      "model": null,
+      "client": "llmp-drive/1 #2",
+      "rows": [],
+      "savings_tokens": {
+        "value": 180,
+        "source": "estimate"
+      },
+      "savings_ms": {
+        "low": {
+          "value": 49.63847321805145,
+          "source": "estimate"
+        },
+        "high": {
+          "value": 49.63847321805145,
+          "source": "estimate"
+        }
+      },
+      "confidence": "low",
+      "additive": false,
+      "evidence": {
+        "offered": 5,
+        "schema_tokens": 36,
         "tool": "run_tests"
       }
     }
