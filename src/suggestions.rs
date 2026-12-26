@@ -148,7 +148,7 @@ fn bulk_rate<'a>(rows: impl Iterator<Item = &'a Row>) -> Option<f64> {
             evaluated += f64::from(eval.value);
         }
     }
-    (evaluated > 0.0).then(|| ms / evaluated)
+    (evaluated > 0.0).then_some(ms / evaluated)
 }
 
 fn own_rate(row: &Row) -> Option<f64> {

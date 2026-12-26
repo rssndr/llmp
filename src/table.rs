@@ -697,7 +697,7 @@ fn apply_link(
         _ => 0.0,
     };
 
-    let own_rate = (evaluated.value > 0).then(|| prefill.value / evaluated_tokens);
+    let own_rate = (evaluated.value > 0).then_some(prefill.value / evaluated_tokens);
     let per_token = match (own_rate, bulk_rate) {
         (Some(own), Some(bulk)) => Some(own.min(bulk)),
         (own, bulk) => own.or(bulk),
