@@ -1,6 +1,6 @@
 [package]
 name = "llmp"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Measures how well a local LLM setup uses its model: a recording proxy and a prompt-reuse analysis"
 license = "MIT"
