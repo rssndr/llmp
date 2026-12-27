@@ -506,19 +506,23 @@ identical output.
   `T_i` on rows `i` of one model: `own_i = prefill_ms / evaluated_tokens`
   when both are known, else the bulk rate; `bulk` = Σprefill/Σevaluated
   over the model's rows with ≥ 50 evaluated tokens and a server-sourced
-  prefill. `low = Σ T_i × min(own_i, bulk)`, `high = Σ T_i × max(own_i,
-  bulk)`, each row's contribution capped at its own `prefill_ms` — a fix
-  cannot save more than the row's whole prefill. Every counterfactual
-  saving carries source `estimate`.
+  prefill. `low = Σ T_i × min(own_i, bulk)`, `high = Σ T_i × bulk` — the
+  high end uses the amortized bulk rate only, so fixed per-request
+  overhead in a short row's own rate is not charged as recoverable —
+  each row's contribution capped at its own `prefill_ms` — a fix cannot
+  save more than the row's whole prefill. Every counterfactual saving
+  carries source `estimate`.
 - **Size-based classes price only what was actually evaluated.** On a
   warm turn the tool block and system prompt sit inside the reused
   prefix, so removing them saves no prefill time there. Per row,
   `evaluated head = clamp(system + tools − reused, 0, head)` (for the
   system class, `clamp(system − reused, 0, system)`); rows without reuse
   counters contribute nothing (not measured, as with losses). Tool
-  classes scale by `offered / requests` since rows don't record which
-  tools they offered. `savings_tokens` remains the context-window cost
-  (schema × offered), which is real regardless of reuse.
+  classes scale by `offered / requests` — an assumption, since rows
+  don't record which tools they offered; it is exact when the client
+  offers the same tools on every request. `savings_tokens` remains the
+  context-window cost (schema × offered), which is real regardless of
+  reuse.
 - **Non-additivity:** every counterfactual suggestion carries
   `additive: false` — its saving is an upper bound and savings overlap.
   `combined_loss_bound(rows, suggestions)` prices the union of the
@@ -545,7 +549,7 @@ identical output.
 |---|---|---|---|
 | `stabilize_prompt_tail` | in the `prefix_break` link population, breaks where the changed system message keeps its `head` hash but changes its `tail`; ≥ 2 breaks and ≥ `prefix_break_share_bp` of links | `role`, `breaks`, `links` | yes |
 | `stabilize_system_prompt` | `prefix_break` findings with `break_cause: system_changed`, excluding tail-only breaks; saving = Σ `lost_client` of those rows, priced | `break_cause`, `broken`, `links` | yes (rougher) |
-| `volatile_prompt_content` | full mode only (`Msg.text`): among `system_changed` breaks, the *changed span* of the system message (common prefix/suffix removed, expanded to word boundaries) matches a date/time-like pattern (ISO 8601 date, `HH:MM[:SS]`, weekday or month name — not "may" — "today"/"tomorrow"/"yesterday"); ≥ 2 matching breaks | `pattern`, `breaks` | no |
+| `volatile_prompt_content` | full mode only (`Msg.text`): among `system_changed` breaks, a date/time-like pattern (ISO 8601 date, `HH:MM[:SS]`, weekday or month name — not "may" — "today"/"tomorrow"/"yesterday") matches anywhere in the system message *and overlaps the changed region* (common prefix/suffix removed); ≥ 2 matching breaks | `pattern`, `breaks` | no |
 | `remove_unused_tool` | `unused_tool` findings; `savings_tokens = schema_tokens × offered` | `tool`, `offered`, `schema_tokens` | yes |
 | `shrink_tool_schema` | `large_tool_schema` findings; `savings_tokens = (schema_tokens − threshold) × offered` | `tool`, `schema_tokens`, `threshold`, `offered` | yes |
 | `shrink_system_prompt` | `large_system_prompt` findings; `savings_tokens = Σ (composition.system − threshold)` over the finding's rows | `system_tokens`, `threshold`, `rows` | yes |

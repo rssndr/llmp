@@ -177,13 +177,10 @@ fn price_range(pairs: &[Priced]) -> Option<SavingsRange> {
     for pair in pairs {
         let Some(bulk) = pair.bulk else { continue };
         priced = true;
-        let (low_rate, high_rate) = match pair.own {
-            Some(own) => (own.min(bulk), own.max(bulk)),
-            None => (bulk, bulk),
-        };
+        let low_rate = pair.own.map_or(bulk, |own| own.min(bulk));
         let cap = |value: f64| pair.prefill.map_or(value, |prefill| value.min(prefill));
         low += cap(pair.tokens * low_rate);
-        high += cap(pair.tokens * high_rate);
+        high += cap(pair.tokens * bulk);
     }
     priced.then_some(SavingsRange {
         low: Measured {
@@ -477,63 +474,61 @@ fn volatile_pattern(row: &Row, exchanges: &BTreeMap<u64, &Exchange>) -> Option<&
     let index = walk.break_index?;
     let message = cur.messages.get(index)?;
     let text = message.text.as_deref()?;
-    let span = match prev.messages.get(index).and_then(|m| m.text.as_deref()) {
-        Some(prev_text) => changed_span(prev_text, text),
-        None => text,
+    let region = match prev.messages.get(index).and_then(|m| m.text.as_deref()) {
+        Some(prev_text) => changed_region(prev_text, text),
+        None => (0, text.len()),
     };
-    pattern_name(span)
+    pattern_name(text, region)
 }
 
-fn changed_span<'a>(prev: &str, cur: &'a str) -> &'a str {
+fn changed_region(prev: &str, cur: &str) -> (usize, usize) {
     let p: Vec<char> = prev.chars().collect();
     let c: Vec<char> = cur.chars().collect();
     let shortest = p.len().min(c.len());
-    let mut head = p.iter().zip(c.iter()).take_while(|(a, b)| a == b).count();
-    let mut tail = p
+    let head = p.iter().zip(c.iter()).take_while(|(a, b)| a == b).count();
+    let tail = p
         .iter()
         .rev()
         .zip(c.iter().rev())
         .take(shortest - head)
         .take_while(|(a, b)| a == b)
         .count();
-    while head > 0 && c[head - 1].is_alphanumeric() {
-        head -= 1;
-    }
-    while tail > 0 && c[c.len() - tail].is_alphanumeric() {
-        tail -= 1;
-    }
     let start: usize = c.iter().take(head).map(|ch| ch.len_utf8()).sum();
     let end: usize = c.iter().take(c.len() - tail).map(|ch| ch.len_utf8()).sum();
-    &cur[start..end]
+    (start, end)
 }
 
-fn pattern_name(text: &str) -> Option<&'static str> {
+fn overlaps(region: (usize, usize), start: usize, end: usize) -> bool {
+    start < region.1 && region.0 < end
+}
+
+fn pattern_name(text: &str, region: (usize, usize)) -> Option<&'static str> {
     let bytes = text.as_bytes();
-    if has_iso_date(bytes) {
+    if iso_date_in(bytes, region) {
         return Some("iso_date");
     }
-    if has_time(bytes) {
+    if time_in(bytes, region) {
         return Some("time");
     }
-    if WEEKDAYS.iter().any(|day| contains_word(text, day)) {
+    if WEEKDAYS.iter().any(|day| word_in(text, day, region)) {
         return Some("weekday");
     }
-    if MONTHS.iter().any(|month| contains_word(text, month)) {
+    if MONTHS.iter().any(|month| word_in(text, month, region)) {
         return Some("month");
     }
-    if contains_word(text, "today") {
+    if word_in(text, "today", region) {
         return Some("today");
     }
-    if contains_word(text, "tomorrow") {
+    if word_in(text, "tomorrow", region) {
         return Some("tomorrow");
     }
-    if contains_word(text, "yesterday") {
+    if word_in(text, "yesterday", region) {
         return Some("yesterday");
     }
     None
 }
 
-fn has_iso_date(bytes: &[u8]) -> bool {
+fn iso_date_in(bytes: &[u8], region: (usize, usize)) -> bool {
     if bytes.len() < 10 {
         return false;
     }
@@ -548,6 +543,7 @@ fn has_iso_date(bytes: &[u8]) -> bool {
             && d[7] == b'-'
             && d[8..].iter().all(u8::is_ascii_digit)
             && (i + 10 == bytes.len() || !bytes[i + 10].is_ascii_digit())
+            && overlaps(region, i, i + 10)
         {
             return true;
         }
@@ -555,7 +551,7 @@ fn has_iso_date(bytes: &[u8]) -> bool {
     false
 }
 
-fn has_time(bytes: &[u8]) -> bool {
+fn time_in(bytes: &[u8], region: (usize, usize)) -> bool {
     if bytes.len() < 5 {
         return false;
     }
@@ -570,21 +566,25 @@ fn has_time(bytes: &[u8]) -> bool {
             continue;
         }
         let end = i + 5;
-        if end + 3 <= bytes.len()
+        let match_end = if end + 3 <= bytes.len()
             && bytes[end] == b':'
             && bytes[end + 1..end + 3].iter().all(u8::is_ascii_digit)
             && (end + 3 == bytes.len() || !bytes[end + 3].is_ascii_digit())
         {
-            return true;
-        }
-        if end == bytes.len() || (!bytes[end].is_ascii_digit() && bytes[end] != b':') {
+            end + 3
+        } else if end < bytes.len() && (bytes[end].is_ascii_digit() || bytes[end] == b':') {
+            continue;
+        } else {
+            end
+        };
+        if overlaps(region, i, match_end) {
             return true;
         }
     }
     false
 }
 
-fn contains_word(text: &str, word: &str) -> bool {
+fn word_in(text: &str, word: &str, region: (usize, usize)) -> bool {
     let hay = text.as_bytes();
     let needle = word.as_bytes();
     if needle.is_empty() || hay.len() < needle.len() {
@@ -598,7 +598,10 @@ fn contains_word(text: &str, word: &str) -> bool {
             continue;
         }
         let end = i + needle.len();
-        if end == hay.len() || !hay[end].is_ascii_alphabetic() {
+        if end < hay.len() && hay[end].is_ascii_alphabetic() {
+            continue;
+        }
+        if overlaps(region, i, end) {
             return true;
         }
     }
@@ -888,17 +891,22 @@ fn move_side_calls_off_model(
 }
 
 pub fn combined_loss_bound(rows: &[Row], suggestions: &[Suggestion]) -> Option<SavingsRange> {
-    let loss_kinds = [
+    let client_kinds = [
         SuggestionKind::StabilizePromptTail,
         SuggestionKind::StabilizeSystemPrompt,
         SuggestionKind::VolatilePromptContent,
-        SuggestionKind::MoveSideCallsOffModel,
     ];
-    let ids: BTreeSet<u64> = suggestions
+    let client_ids: BTreeSet<u64> = suggestions
         .iter()
-        .filter(|s| loss_kinds.contains(&s.kind))
+        .filter(|s| client_kinds.contains(&s.kind))
         .flat_map(|s| s.rows.iter().copied())
         .collect();
+    let side_call_ids: BTreeSet<u64> = suggestions
+        .iter()
+        .filter(|s| s.kind == SuggestionKind::MoveSideCallsOffModel)
+        .flat_map(|s| s.rows.iter().copied())
+        .collect();
+    let ids: BTreeSet<u64> = client_ids.union(&side_call_ids).copied().collect();
     if ids.is_empty() {
         return None;
     }
@@ -910,8 +918,16 @@ pub fn combined_loss_bound(rows: &[Row], suggestions: &[Suggestion]) -> Option<S
         if !row.loss_measured {
             continue;
         }
-        let tokens = row.lost_client.as_ref().map_or(0, |l| l.tokens)
-            + row.lost_external.as_ref().map_or(0, |l| l.tokens);
+        let mut tokens = 0u32;
+        if client_ids.contains(&id) {
+            tokens += row.lost_client.as_ref().map_or(0, |l| l.tokens);
+        }
+        if side_call_ids.contains(&id)
+            && let Some(loss) = &row.lost_external
+            && loss.cause == "side_call"
+        {
+            tokens += loss.tokens;
+        }
         if tokens == 0 {
             continue;
         }
@@ -1446,35 +1462,114 @@ mod tests {
 
     #[test]
     fn pattern_matchers() {
-        assert_eq!(pattern_name("Meeting on 2026-01-05"), Some("iso_date"));
-        assert_eq!(pattern_name("at 10:30"), Some("time"));
-        assert_eq!(pattern_name("at 10:30:45"), Some("time"));
-        assert_eq!(pattern_name("on Monday"), Some("weekday"));
-        assert_eq!(pattern_name("on monday"), Some("weekday"));
-        assert_eq!(pattern_name("in January"), Some("month"));
-        assert_eq!(pattern_name("see you today"), Some("today"));
-        assert_eq!(pattern_name("TOMORROW"), Some("tomorrow"));
-        assert_eq!(pattern_name("yesterday was fun"), Some("yesterday"));
-        assert_eq!(pattern_name("no pattern here"), None);
-        assert_eq!(pattern_name("call 555-1234"), None);
-        assert_eq!(pattern_name("version 1.2.3"), None);
-        assert_eq!(pattern_name("You may use tools"), None);
+        let whole = |text: &str| pattern_name(text, (0, text.len()));
+        assert_eq!(whole("Meeting on 2026-01-05"), Some("iso_date"));
+        assert_eq!(whole("at 10:30"), Some("time"));
+        assert_eq!(whole("at 10:30:45"), Some("time"));
+        assert_eq!(whole("on Monday"), Some("weekday"));
+        assert_eq!(whole("on monday"), Some("weekday"));
+        assert_eq!(whole("in January"), Some("month"));
+        assert_eq!(whole("see you today"), Some("today"));
+        assert_eq!(whole("TOMORROW"), Some("tomorrow"));
+        assert_eq!(whole("yesterday was fun"), Some("yesterday"));
+        assert_eq!(whole("no pattern here"), None);
+        assert_eq!(whole("call 555-1234"), None);
+        assert_eq!(whole("version 1.2.3"), None);
+        assert_eq!(whole("You may use tools"), None);
     }
 
     #[test]
-    fn changed_span_isolates_the_edit_at_word_boundaries() {
+    fn changed_region_isolates_the_edit() {
         assert_eq!(
-            changed_span(
+            changed_region(
                 "Meeting at 10:30. Be helpful.",
                 "Meeting at 10:30. Be concise."
             ),
-            "concise"
+            (21, 28)
         );
         assert_eq!(
-            changed_span("Today is Monday.", "Today is Tuesday."),
-            "Tuesday"
+            changed_region("Today is Monday.", "Today is Tuesday."),
+            (9, 13)
         );
-        assert_eq!(changed_span("abc", "abcd"), "abcd");
+        assert_eq!(changed_region("abc", "abcd"), (3, 4));
+    }
+
+    #[test]
+    fn volatile_prompt_content_fires_on_trailing_digit_changes() {
+        let user = |hash: &str| msg("user", hash, "h", "t", None);
+        let assistant = |hash: &str| msg("assistant", hash, "h", "t", None);
+        let exchanges = vec![
+            exchange(
+                1,
+                vec![
+                    sys("s1", "h1", "t1", Some("Current date: 2026-12-25")),
+                    user("u1"),
+                ],
+            ),
+            exchange(
+                2,
+                vec![
+                    sys("s2", "h2", "t2", Some("Current date: 2026-12-26")),
+                    user("u1"),
+                    assistant("a1"),
+                ],
+            ),
+            exchange(
+                3,
+                vec![
+                    sys("s3", "h3", "t3", Some("Current date: 2026-12-27")),
+                    user("u1"),
+                    assistant("a1"),
+                    user("u2"),
+                ],
+            ),
+        ];
+        let mut rows: Vec<Row> = (1..=3).map(|id| served_row(row(id), 100, 1000.0)).collect();
+        rows[1].linked_to = Some(1);
+        rows[1].break_cause = Some(BreakCause::SystemChanged);
+        rows[2].linked_to = Some(2);
+        rows[2].break_cause = Some(BreakCause::SystemChanged);
+        let suggestions = suggest(
+            &exchanges,
+            &table(rows, Vec::new()),
+            &[],
+            &Config::default(),
+        );
+        let volatile: Vec<&Suggestion> = suggestions
+            .iter()
+            .filter(|s| s.kind == SuggestionKind::VolatilePromptContent)
+            .collect();
+        assert_eq!(volatile.len(), 1);
+        assert_eq!(
+            volatile[0].evidence,
+            json!({"pattern": "iso_date", "breaks": 2})
+        );
+    }
+
+    #[test]
+    fn volatile_catches_trailing_digit_changes() {
+        let cases = [
+            (
+                "Current date: 2026-12-26",
+                "Current date: 2026-12-27",
+                "iso_date",
+            ),
+            ("Time: 10:30", "Time: 10:45", "time"),
+            (
+                "Start 2026-12-26T10:30:00Z",
+                "Start 2026-12-26T10:31:00Z",
+                "time",
+            ),
+            ("Today is Monday.", "Today is Tuesday.", "weekday"),
+        ];
+        for (prev, cur, expected) in cases {
+            let region = changed_region(prev, cur);
+            assert_eq!(
+                pattern_name(cur, region),
+                Some(expected),
+                "{prev} -> {cur} (region {region:?})"
+            );
+        }
     }
 
     #[test]
@@ -1526,14 +1621,21 @@ mod tests {
     }
 
     #[test]
-    fn combined_loss_bound_counts_each_row_once() {
+    fn combined_loss_bound_counts_only_addressed_loss_once() {
         let mut r1 = served_row(row(1), 500, 1000.0);
         r1.loss_measured = true;
         r1.lost_client = Some(loss("system_changed", 400));
         let mut r2 = served_row(row(2), 500, 1000.0);
         r2.loss_measured = true;
         r2.lost_client = Some(loss("system_changed", 300));
-        let rows = vec![r1, r2];
+        let mut r3 = served_row(row(3), 500, 1000.0);
+        r3.loss_measured = true;
+        r3.lost_client = Some(loss("system_changed", 100));
+        r3.lost_external = Some(loss("other_conversation", 500));
+        let mut r4 = served_row(row(4), 500, 1000.0);
+        r4.loss_measured = true;
+        r4.lost_external = Some(loss("side_call", 200));
+        let rows = vec![r1, r2, r3, r4];
         let mk = |kind: SuggestionKind, ids: Vec<u64>| Suggestion {
             kind,
             model: Some("m".into()),
@@ -1546,12 +1648,13 @@ mod tests {
             evidence: Value::Null,
         };
         let suggestions = vec![
-            mk(SuggestionKind::StabilizePromptTail, vec![1, 2]),
+            mk(SuggestionKind::StabilizePromptTail, vec![1, 2, 3]),
             mk(SuggestionKind::VolatilePromptContent, vec![1, 2]),
+            mk(SuggestionKind::MoveSideCallsOffModel, vec![3, 4]),
             mk(SuggestionKind::RemoveUnusedTool, vec![1]),
         ];
         let bound = combined_loss_bound(&rows, &suggestions).unwrap();
-        assert_eq!((bound.low.value, bound.high.value), (1400.0, 1400.0));
+        assert_eq!((bound.low.value, bound.high.value), (2000.0, 2000.0));
         assert!(combined_loss_bound(&rows, &[]).is_none());
     }
 
@@ -1820,12 +1923,14 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(range.low.value, 1250.0);
-        assert_eq!(range.high.value, 1750.0);
+        assert_eq!(range.high.value, 1500.0);
         assert!(range.low.value <= range.high.value);
         assert_eq!(range.low.source, Source::Estimate);
         assert_eq!(range.high.source, Source::Estimate);
         let flat = price_range(&[priced(None, 100.0, None, Some(7.5))]).unwrap();
         assert_eq!((flat.low.value, flat.high.value), (750.0, 750.0));
+        let overhead = price_range(&[priced(Some(10.0), 100.0, None, Some(7.5))]).unwrap();
+        assert_eq!(overhead.high.value, 750.0);
         assert!(price_range(&[priced(Some(10.0), 100.0, None, None)]).is_none());
         assert!(price_range(&[]).is_none());
     }
@@ -1840,12 +1945,12 @@ mod tests {
                 bulk,
             };
         let range = price_range(&[
-            priced(Some(10.0), 100.0, Some(500.0), Some(7.5)),
-            priced(Some(10.0), 100.0, None, Some(7.5)),
+            priced(Some(5.0), 100.0, Some(500.0), Some(7.5)),
+            priced(Some(5.0), 100.0, None, Some(7.5)),
         ])
         .unwrap();
-        assert_eq!(range.low.value, 500.0 + 750.0);
-        assert_eq!(range.high.value, 500.0 + 1000.0);
+        assert_eq!(range.low.value, 500.0 + 500.0);
+        assert_eq!(range.high.value, 500.0 + 750.0);
     }
 
     #[test]

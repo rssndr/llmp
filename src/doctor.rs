@@ -28,11 +28,13 @@ pub fn render(report: &Report) -> String {
             let measured_text = measured
                 .map(duration)
                 .unwrap_or_else(|| "not measured".into());
+            let span = if bound.low.value == high {
+                duration(high)
+            } else {
+                format!("{}–{}", duration(bound.low.value), duration(high))
+            };
             lines.push(format!(
-                "  combined loss-based bound {}–{} (measured loss: {})",
-                duration(bound.low.value),
-                duration(high),
-                measured_text
+                "  combined loss-based bound {span} (measured loss: {measured_text})"
             ));
         }
         let size_kinds = [

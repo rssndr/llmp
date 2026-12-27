@@ -436,7 +436,7 @@ causes.
 | `kind` | `stabilize_prompt_tail`, `stabilize_system_prompt`, `volatile_prompt_content`, `remove_unused_tool`, `shrink_tool_schema`, `shrink_system_prompt`, `move_side_calls_off_model`. |
 | `savings_tokens` | Arithmetic on measured counts; `null` when not computable. |
 | `savings_ms` | A range: `low`/`high` are measured values, always with source `estimate` (counterfactual savings are estimates, never measurements). Each row's contribution is capped at its own `prefill_ms`. Size-based classes price only the head tokens the row actually evaluated. `null` when not computable. |
-| `additive` | `false` on every counterfactual suggestion: the saving is an upper bound and savings overlap. Hosts cap summed savings at the measured total loss. |
+| `additive` | `false` on every counterfactual suggestion: the saving is an upper bound and savings overlap. Hosts keep two totals: loss-based suggestions (`stabilize_*`, `volatile_prompt_content`, `move_side_calls_off_model`) are bounded together by the measured loss, each row's addressed loss counted once (`combined_loss_bound`); size-based suggestions (`remove_unused_tool`, `shrink_tool_schema`, `shrink_system_prompt`) are totalled separately against total prefill, since their savings are not part of the measured loss. |
 | `confidence` | The source finding's confidence, or the counter rule (rows with a measured loss) for detection classes. |
 | `evidence` | Per kind, see design.md §12. |
 
