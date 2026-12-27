@@ -165,11 +165,14 @@ is the *active probing* project (the picker's side of the contract is in
 
 1. **Objective inputs (picker v3) — a derived artifact, not report
    parsing.** `llmp usage-summary --json` → versioned
-   `{model, ctx_percentiles {p50,p90,p99,max}, prefill_share,
-   decode_share, peak_parallel_conversations}` — **built**; the picker
-   side (consuming it) is still pending. The picker needs three
-   numbers: context target, objective weights, slot count. Stable
-   contract; the picker's "works without it" fallback stays intact.
+   `{model, ctx_percentiles {p50,p90,p99,max}, ctx_need_percentiles,
+   prefill_share, decode_share, peak_parallel_conversations,
+   peak_concurrent_requests}` — **built**; the picker side (consuming
+   it) is still pending. The picker needs: context target (`ctx_need`,
+   prompt plus output), objective weights (prefill/decode share), slot
+   count (`peak_concurrent_requests` for `-np`; `peak_parallel_
+   conversations` is cache warmth, not concurrency). Stable contract;
+   the picker's "works without it" fallback stays intact.
 2. **Shared conventions, not a shared format.** Full recordings contain
    user content; bench results do not — different privacy profiles.
    Share the envelope conventions `format.md` already documents:

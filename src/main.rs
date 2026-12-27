@@ -386,33 +386,43 @@ fn usage_summary_text(summary: &llmp::UsageSummary) -> String {
         summary.models.len()
     ));
     for model in &summary.models {
-        let ctx = match &model.ctx_tokens {
-            Some(ctx) => format!(
-                "ctx p50 {} / p90 {} / p99 {} / max {} ({})",
-                ctx.p50,
-                ctx.p90,
-                ctx.p99,
-                ctx.max,
-                source_name(ctx.source)
-            ),
-            None => "ctx not measured".into(),
-        };
+        let ctx = percentiles_text("ctx", &model.ctx_tokens);
+        let need = percentiles_text("ctx need", &model.ctx_need_tokens);
         let share = model
             .prefill_share
             .map(|s| format!("{:.0}% prefill", 100.0 * s))
             .unwrap_or_else(|| "prefill share not measured".into());
         lines.push(format!(
-            "  {}: {}, {}, {}, peak {} parallel conversations",
+            "  {}: {}, {}, {}, {}, peak {} parallel conversations, {}",
             model.model,
             plural(model.requests, "request"),
             ctx,
+            need,
             share,
-            model.peak_parallel_conversations
+            model.peak_parallel_conversations,
+            plural(
+                u64::from(model.peak_concurrent_requests),
+                "concurrent request"
+            )
         ));
     }
     let mut text = lines.join("\n");
     text.push('\n');
     text
+}
+
+fn percentiles_text(label: &str, percentiles: &Option<llmp::CtxPercentiles>) -> String {
+    match percentiles {
+        Some(p) => format!(
+            "{label} p50 {} / p90 {} / p99 {} / max {} ({})",
+            p.p50,
+            p.p90,
+            p.p99,
+            p.max,
+            source_name(p.source)
+        ),
+        None => format!("{label} not measured"),
+    }
 }
 
 fn source_name(source: llmp::Source) -> &'static str {

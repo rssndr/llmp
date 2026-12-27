@@ -109,10 +109,13 @@ llmp usage-summary FILE... [--json] [--gap-seconds N]
 ```
 
 Per model: request count, context-length percentiles
-(p50/p90/p99/max), the prefill/decode time balance, and the peak
-number of parallel conversations — the inputs a flag picker needs to
-size `--ctx`, choose its objective, and count slots. Versioned
-(`v: 1`); the shape is documented in `docs/format.md`.
+(p50/p90/p99/max) of the prompt, the same percentiles of prompt plus
+completion (`ctx need` — the context a request actually occupies, and
+the number for sizing `--ctx`), the prefill/decode time balance, peak
+parallel conversations (cache warmth — active conversations including
+think time, i.e. eviction risk) and peak concurrent requests
+(simultaneous in-flight requests — the number for sizing `-np` slots).
+Versioned (`v: 1`); the shape is documented in `docs/format.md`.
 
 ## As a library
 

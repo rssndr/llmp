@@ -567,6 +567,11 @@ carry no end time). Per model:
   `counts.prompt_tokens` over the rows that have it — nearest-rank on
   the sorted values, `source` the weakest of the included values, null
   when no row has `prompt_tokens`.
+- `ctx_need_tokens`: the same percentiles over
+  `prompt_tokens + completion_tokens` per row (rows where both are
+  known; `source` the weaker of the two). The context a request actually
+  occupies is prompt *plus* generated output, so this — not
+  `ctx_tokens` — is the number for sizing `--ctx`.
 - `prefill_ms` / `decode_ms` totals (`Measured`, weakest source) and
   `prefill_share = prefill / (prefill + decode)` when both are known.
 - `peak_parallel_conversations`: the maximum overlap of conversation
@@ -577,4 +582,11 @@ carry no end time). Per model:
   are processed before starts (half-open intervals), except a
   zero-length interval's own end, which is processed after starts: a
   single untimed row still counts as one open conversation at its
-  instant, so a model with requests never reports a peak of 0.
+  instant, so a model with requests never reports a peak of 0. This
+  measures *cache warmth* — how many conversations are active,
+  lifetimes including think time — i.e. eviction risk, not concurrency.
+- `peak_concurrent_requests`: the same sweep over per-request intervals
+  (`t_start_ms` to `t_start_ms + prefill_ms + decode_ms` when known).
+  This measures *simultaneous in-flight requests* — the number for
+  sizing `-np` slots, which divide the KV budget when KV is not
+  unified.

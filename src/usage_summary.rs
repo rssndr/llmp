@@ -21,10 +21,12 @@ pub struct ModelUsage {
     pub model: String,
     pub requests: u64,
     pub ctx_tokens: Option<CtxPercentiles>,
+    pub ctx_need_tokens: Option<CtxPercentiles>,
     pub prefill_ms: Option<Measured<f64>>,
     pub decode_ms: Option<Measured<f64>>,
     pub prefill_share: Option<f64>,
     pub peak_parallel_conversations: u32,
+    pub peak_concurrent_requests: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,9 +70,11 @@ pub(crate) fn summarize(rows: &[Row]) -> UsageSummary {
 struct ModelAcc {
     requests: u64,
     ctx: Vec<(u32, Source)>,
+    ctx_need: Vec<(u32, Source)>,
     prefill_ms: Option<Measured<f64>>,
     decode_ms: Option<Measured<f64>>,
     conversations: BTreeMap<(u32, u32), ConvAcc>,
+    request_intervals: Vec<(f64, f64)>,
 }
 
 struct ConvAcc {
@@ -91,12 +95,22 @@ impl ModelAcc {
         if let Some(decode) = row.counts.decode_ms {
             self.decode_ms = Some(add_ms(self.decode_ms, decode));
         }
-        let Some(conversation) = row.conversation else {
-            return;
-        };
+        if let (Some(prompt), Some(completion)) =
+            (row.counts.prompt_tokens, row.counts.completion_tokens)
+        {
+            self.ctx_need.push((
+                prompt.value.saturating_add(completion.value),
+                prompt.source.max(completion.source),
+            ));
+        }
         let duration = match (row.counts.prefill_ms, row.counts.decode_ms) {
             (Some(prefill), Some(decode)) => prefill.value + decode.value,
             _ => 0.0,
+        };
+        self.request_intervals
+            .push((row.t_start_ms as f64, row.t_start_ms as f64 + duration));
+        let Some(conversation) = row.conversation else {
+            return;
         };
         let acc = self
             .conversations
@@ -124,10 +138,12 @@ impl ModelAcc {
             model: model.to_string(),
             requests: self.requests,
             ctx_tokens: ctx_percentiles(&self.ctx),
+            ctx_need_tokens: ctx_percentiles(&self.ctx_need),
             prefill_ms: self.prefill_ms,
             decode_ms: self.decode_ms,
             prefill_share,
             peak_parallel_conversations: peak_parallel(&self.conversations),
+            peak_concurrent_requests: peak_overlap(&self.request_intervals),
         }
     }
 }
@@ -154,10 +170,16 @@ fn ctx_percentiles(values: &[(u32, Source)]) -> Option<CtxPercentiles> {
 }
 
 fn peak_parallel(conversations: &BTreeMap<(u32, u32), ConvAcc>) -> u32 {
+    let intervals: Vec<(f64, f64)> = conversations
+        .values()
+        .map(|c| (c.first_ms as f64, c.last_ms as f64 + c.duration))
+        .collect();
+    peak_overlap(&intervals)
+}
+
+fn peak_overlap(intervals: &[(f64, f64)]) -> u32 {
     let mut events: Vec<(f64, i64, i64)> = Vec::new();
-    for conv in conversations.values() {
-        let start = conv.first_ms as f64;
-        let end = conv.last_ms as f64 + conv.duration;
+    for &(start, end) in intervals {
         let zero_length = end <= start;
         events.push((start, 1, 1));
         events.push((end, if zero_length { 2 } else { 0 }, -1));
@@ -431,5 +453,49 @@ mod tests {
         assert_eq!(summarize(&rows).models[0].peak_parallel_conversations, 2);
         let single = summarize(&[row(1, "m", 1000, 1, Some(1))]);
         assert_eq!(single.models[0].peak_parallel_conversations, 1);
+    }
+
+    #[test]
+    fn ctx_need_tokens_sums_prompt_and_completion() {
+        let mut r1 = row(1, "m", 0, 1, Some(1));
+        r1.counts.prompt_tokens = measured_u32(100, Source::Server);
+        r1.counts.completion_tokens = measured_u32(50, Source::Server);
+        let mut r2 = row(2, "m", 1, 1, Some(1));
+        r2.counts.prompt_tokens = measured_u32(300, Source::Tokenizer);
+        r2.counts.completion_tokens = measured_u32(100, Source::Server);
+        let mut r3 = row(3, "m", 2, 1, Some(1));
+        r3.counts.prompt_tokens = measured_u32(200, Source::Server);
+        let summary = summarize(&[r1, r2, r3]);
+        let model = &summary.models[0];
+        assert_eq!(
+            model.ctx_need_tokens,
+            Some(CtxPercentiles {
+                p50: 150,
+                p90: 400,
+                p99: 400,
+                max: 400,
+                source: Source::Tokenizer,
+            })
+        );
+        assert_eq!(model.ctx_tokens.unwrap().max, 300);
+        let no_completion = summarize(&[row(1, "m", 0, 1, Some(1))]);
+        assert!(no_completion.models[0].ctx_need_tokens.is_none());
+    }
+
+    #[test]
+    fn peak_concurrent_requests_distinguishes_inflight_from_lifetimes() {
+        let mut a1 = row(1, "m", 0, 1, Some(1));
+        a1.counts.prefill_ms = measured_f64(50.0, Source::Server);
+        a1.counts.decode_ms = measured_f64(50.0, Source::Server);
+        let mut a2 = row(2, "m", 1000, 1, Some(1));
+        a2.counts.prefill_ms = measured_f64(50.0, Source::Server);
+        a2.counts.decode_ms = measured_f64(50.0, Source::Server);
+        let mut b1 = row(3, "m", 500, 1, Some(2));
+        b1.counts.prefill_ms = measured_f64(50.0, Source::Server);
+        b1.counts.decode_ms = measured_f64(50.0, Source::Server);
+        let summary = summarize(&[a1, a2, b1]);
+        let model = &summary.models[0];
+        assert_eq!(model.peak_parallel_conversations, 2);
+        assert_eq!(model.peak_concurrent_requests, 1);
     }
 }

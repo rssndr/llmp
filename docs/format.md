@@ -458,10 +458,12 @@ What `llmp usage-summary --json` prints; `v` is `USAGE_SUMMARY_VERSION`
       "model": "qwen",
       "requests": 123,
       "ctx_tokens": { "p50": 1234, "p90": 5678, "p99": 9012, "max": 12345, "source": "server" },
+      "ctx_need_tokens": { "p50": 1500, "p90": 6500, "p99": 10000, "max": 14000, "source": "server" },
       "prefill_ms": { "value": 100000.0, "source": "server" },
       "decode_ms": { "value": 140000.0, "source": "server" },
       "prefill_share": 0.42,
-      "peak_parallel_conversations": 3
+      "peak_parallel_conversations": 3,
+      "peak_concurrent_requests": 2
     }
   ]
 }
@@ -469,10 +471,18 @@ What `llmp usage-summary --json` prints; `v` is `USAGE_SUMMARY_VERSION`
 
 `ctx_tokens` holds nearest-rank percentiles of `prompt_tokens` over the
 rows that have it (null when none do); `source` is the weakest of the
-included values. `prefill_share` is `prefill / (prefill + decode)`,
-null when either side is unmeasured. `peak_parallel_conversations` is
-the maximum overlap of conversation intervals (first row's `t_start_ms`
-to last row's `t_start_ms` plus its `prefill_ms + decode_ms` when
-known) — an estimate, since rows carry no end time. Ends process before
-starts at equal timestamps, except a zero-length interval's own end
-(after starts), so a single untimed row still counts at its instant.
+included values. `ctx_need_tokens` is the same over
+`prompt_tokens + completion_tokens` per row (null when no row has
+both) — the context a request occupies is prompt plus output, so this
+is the number for sizing `--ctx`. `prefill_share` is
+`prefill / (prefill + decode)`, null when either side is unmeasured.
+`peak_parallel_conversations` is the maximum overlap of conversation
+intervals (first row's `t_start_ms` to last row's `t_start_ms` plus its
+`prefill_ms + decode_ms` when known) — an estimate, since rows carry no
+end time; it measures cache warmth (active conversations, lifetimes
+including think time), i.e. eviction risk. `peak_concurrent_requests`
+is the same sweep over per-request intervals and measures simultaneous
+in-flight requests — the number for sizing `-np` slots. Ends process
+before starts at equal timestamps, except a zero-length interval's own
+end (after starts), so a single untimed row still counts at its
+instant.
