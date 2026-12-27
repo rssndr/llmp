@@ -22,16 +22,26 @@ Records ──► normalize ──► Exchange ──► table ──► Row[] �
 The only link between the two halves is the recording format, so a host
 can use either one alone.
 
+**Scope.** Passive observation of real usage: llmp answers "how well
+does my real setup use the model?" It is not a speed benchmark, an
+engine launcher, a flag sweeper or a quality harness — those live on
+the bench side (`~/projects/bench/`). An estimator-validation probe was
+considered and deferred; if built, it must stay opt-in, talk only to an
+already-running server, and be recorded as calibration data.
+
 | File | Does |
 |---|---|
-| `lib.rs` | public re-exports, `analyze()`, `Config`, format versions |
+| `lib.rs` | public re-exports, `analyze()`, `summarize_usage()`, `Config`, format versions |
 | `record.rs` | the recording types, JSONL read/write, digest mode |
 | `measured.rs`, `hash.rs` | `Measured<T>` and `Source`; FNV-1a 64 and canonical JSON |
 | `normalize/` | `Record` → `Exchange`, server fields → `Counts`, stream merging |
 | `table.rs` | `Exchange[]` → rows: sessions, side-calls, prefix, reuse, loss |
 | `findings.rs`, `report.rs` | findings; report assembly and the text summary |
+| `suggestions.rs` | counterfactual suggestions and the combined loss bound (§12) |
+| `windows.rs` | calendar-window rollups (§11) |
+| `usage_summary.rs` | the bench-side usage artifact (§13) |
 | `proxy.rs`, `tokenize.rs` | feature `net`: the proxy and sinks; token enrichment |
-| `main.rs` | feature `cli`: the binary |
+| `main.rs`, `doctor.rs` | feature `cli`: the binary; doctor wording (host side, §7) |
 
 Features: none gives analysis and record I/O (only `serde`,
 `serde_json`); `net` adds the proxy and tokenize (tokio, hyper 1.x);
@@ -338,12 +348,12 @@ not offer are ignored.
 
 ## 7. Findings and report
 
-Findings are typed data for the host to rank, word and act on; llmp
-gives no advice. (The planned `llmp doctor` CLI — `deepening.md` — is a
-host built on the same typed data; the library and report stay
-advice-free.) Every threshold below lives in `Config::Thresholds`
-(defaults unchanged), so the static severity rules are tunable data
-rather than fixed constants.
+Findings are typed data for the host to rank, word and act on; the
+library gives no advice. `llmp doctor` (feature `cli`, `doctor.rs`) is
+the shipped host: it words suggestions from the same typed data, and
+the library and report stay advice-free. Every threshold below lives in
+`Config::Thresholds` (defaults unchanged), so the static severity rules
+are tunable data rather than fixed constants.
 
 | Kind | Raised when | Size |
 |---|---|---|
@@ -563,8 +573,7 @@ differ in client-loss size (§6.3) and in which classes fire;
 
 `summarize(rows) -> UsageSummary` (format version
 `USAGE_SUMMARY_VERSION` = 1; CLI `llmp usage-summary FILE... [--json]`)
-is the derived artifact the bench side consumes (deepening.md,
-Interface). `window` spans the rows' first to last `t_start_ms` (rows
+is the derived artifact the bench side consumes (§14). `window` spans the rows' first to last `t_start_ms` (rows
 carry no end time). Per model:
 
 - `requests`, and `ctx_tokens`: percentiles p50/p90/p99/max of
@@ -594,3 +603,24 @@ carry no end time). Per model:
   This measures *simultaneous in-flight requests* — the number for
   sizing `-np` slots, which divide the KV budget when KV is not
   unified.
+
+## 14. Interface with the bench side
+
+llmp is the *passive observation* project; `~/projects/bench/moe-picker/`
+is the *active probing* one (the picker's side of the contract lives in
+its `docs/NOTES.md`). Hand-offs:
+
+1. **Objective inputs (picker v3).** `llmp usage-summary --json` (§13)
+   is the derived artifact, not report parsing. The picker needs the
+   context target (`ctx_need_tokens`, prompt plus output), objective
+   weights (prefill/decode share) and slot count
+   (`peak_concurrent_requests` for `-np`; `peak_parallel_conversations`
+   is cache warmth, not concurrency). Built; the picker side of
+   consuming it is pending. The picker's "works without it" fallback
+   stays intact.
+2. **Shared conventions, not a shared format.** Full recordings contain
+   user content; bench results do not — different privacy profiles.
+   Share the envelope conventions `format.md` documents: versioned
+   JSONL, `Measured{value, source}`, null-means-not-measured, canonical
+   hashing. The picker points at `format.md`; a common `kind`
+   discriminator only if one history file is ever wanted.
