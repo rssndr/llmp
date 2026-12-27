@@ -22,18 +22,43 @@ pub fn render(report: &Report) -> String {
         for suggestion in &report.suggestions {
             lines.push(format!("  {}", suggestion_line(suggestion)));
         }
-        let cap = report.time.lost_ms.map(|m| m.value).unwrap_or(0.0);
-        let sum: f64 = report
+        if let Some(bound) = llmp::combined_loss_bound(&report.rows, &report.suggestions) {
+            let measured = report.time.lost_ms.map(|m| m.value);
+            let high = measured.map_or(bound.high.value, |m| bound.high.value.min(m));
+            let measured_text = measured
+                .map(duration)
+                .unwrap_or_else(|| "not measured".into());
+            lines.push(format!(
+                "  combined loss-based bound {}–{} (measured loss: {})",
+                duration(bound.low.value),
+                duration(high),
+                measured_text
+            ));
+        }
+        let size_kinds = [
+            SuggestionKind::RemoveUnusedTool,
+            SuggestionKind::ShrinkToolSchema,
+            SuggestionKind::ShrinkSystemPrompt,
+        ];
+        let size_sum: f64 = report
             .suggestions
             .iter()
+            .filter(|s| size_kinds.contains(&s.kind))
             .filter_map(|s| s.savings_ms.map(|r| r.high.value))
             .sum();
-        if sum > cap && cap > 0.0 {
-            lines.push(format!(
-                "  combined upper bound {} exceeds the measured loss {}; savings overlap",
-                duration(sum),
-                duration(cap)
-            ));
+        if size_sum > 0.0 {
+            match report.time.prefill_ms {
+                Some(prefill) if prefill.value > 0.0 => lines.push(format!(
+                    "  size-based savings total {} of {} prefill ({:.0}%)",
+                    duration(size_sum),
+                    duration(prefill.value),
+                    100.0 * size_sum / prefill.value
+                )),
+                _ => lines.push(format!(
+                    "  size-based savings total {} (prefill not measured)",
+                    duration(size_sum)
+                )),
+            }
         }
     }
     let unserved: Vec<&Finding> = report

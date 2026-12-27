@@ -8,7 +8,6 @@ use crate::report::CauseTotal;
 use crate::table::Row;
 
 const DAY_MS: i64 = 86_400_000;
-const WEEK_MS: i64 = 7 * DAY_MS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -138,7 +137,7 @@ fn rollup(
 fn bucket_index(kind: WindowKind, t_ms: i64) -> i64 {
     match kind {
         WindowKind::Day => t_ms.div_euclid(DAY_MS),
-        WindowKind::Week => t_ms.div_euclid(WEEK_MS),
+        WindowKind::Week => (t_ms.div_euclid(DAY_MS) + 3).div_euclid(7),
         WindowKind::Month => {
             let (year, month, _) = civil_from_days(t_ms.div_euclid(DAY_MS));
             year * 12 + (month - 1)
@@ -157,7 +156,7 @@ fn bucket_from_index(kind: WindowKind, index: i64) -> Bucket {
             }
         }
         WindowKind::Week => {
-            let start_day = index * 7;
+            let start_day = index * 7 - 3;
             let (year, month, day) = civil_from_days(start_day);
             Bucket {
                 start_ms: start_day * DAY_MS,
@@ -309,18 +308,18 @@ mod tests {
     }
 
     #[test]
-    fn week_bucket_anchored_at_epoch() {
+    fn week_bucket_starts_on_monday() {
         let rows = vec![row(0, 1), row(6 * DAY_MS + 1, 1), row(7 * DAY_MS, 2)];
         let out = rollups(&rows, WindowKind::Week);
         assert_eq!(out.len(), 2);
-        assert_eq!(out[0].label, "1970-01-01");
-        assert_eq!(out[0].start_ms, 0);
-        assert_eq!(out[0].end_ms, WEEK_MS);
-        assert_eq!(out[0].rows, 2);
-        assert_eq!(out[1].label, "1970-01-08");
-        assert_eq!(out[1].start_ms, WEEK_MS);
-        assert_eq!(out[1].end_ms, 2 * WEEK_MS);
-        assert_eq!(out[1].rows, 1);
+        assert_eq!(out[0].label, "1969-12-29");
+        assert_eq!(out[0].start_ms, -3 * DAY_MS);
+        assert_eq!(out[0].end_ms, 4 * DAY_MS);
+        assert_eq!(out[0].rows, 1);
+        assert_eq!(out[1].label, "1970-01-05");
+        assert_eq!(out[1].start_ms, 4 * DAY_MS);
+        assert_eq!(out[1].end_ms, 11 * DAY_MS);
+        assert_eq!(out[1].rows, 2);
     }
 
     #[test]

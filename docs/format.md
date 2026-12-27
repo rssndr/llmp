@@ -404,7 +404,7 @@ set. Each rollup:
 Attribution is row-level by `t_start_ms` (UTC): a row counts in the
 window containing its start, so a session spanning a boundary
 contributes to each window it touches. Day = UTC calendar day; week = a
-7-day bucket anchored at the Unix epoch, labelled by its start date;
+7-day bucket starting Monday, labelled by its start date;
 month = UTC calendar month. `lost_share` is `lost_ms / prefill_ms`,
 null when either side is unmeasured. `end_ms` is exclusive; `partial`
 marks windows extending beyond the observed span — the last bucket is
@@ -435,7 +435,7 @@ causes.
 |---|---|
 | `kind` | `stabilize_prompt_tail`, `stabilize_system_prompt`, `volatile_prompt_content`, `remove_unused_tool`, `shrink_tool_schema`, `shrink_system_prompt`, `move_side_calls_off_model`. |
 | `savings_tokens` | Arithmetic on measured counts; `null` when not computable. |
-| `savings_ms` | A range: `low`/`high` are measured values. Estimated savings carry source `estimate`; a saving that is itself a measured loss keeps its measured source. `null` when not computable. |
+| `savings_ms` | A range: `low`/`high` are measured values, always with source `estimate` (counterfactual savings are estimates, never measurements). Each row's contribution is capped at its own `prefill_ms`. Size-based classes price only the head tokens the row actually evaluated. `null` when not computable. |
 | `additive` | `false` on every counterfactual suggestion: the saving is an upper bound and savings overlap. Hosts cap summed savings at the measured total loss. |
 | `confidence` | The source finding's confidence, or the counter rule (rows with a measured loss) for detection classes. |
 | `evidence` | Per kind, see design.md §12. |

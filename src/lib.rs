@@ -28,7 +28,7 @@ pub use report::{
     CauseTotal, CompositionTotals, CountField, Coverage, Report, ServerFields, SkippedCounts, Time,
     Window,
 };
-pub use suggestions::{SavingsRange, Suggestion, SuggestionKind};
+pub use suggestions::{SavingsRange, Suggestion, SuggestionKind, combined_loss_bound};
 pub use table::{BreakCause, Cause, Client, Composition, Loss, Row, RowKind, Shape, ToolUsage};
 pub use usage_summary::{CtxPercentiles, ModelUsage, USAGE_SUMMARY_VERSION, UsageSummary};
 pub use windows::{WindowKind, WindowRollup};

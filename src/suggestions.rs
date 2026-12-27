@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -53,12 +53,11 @@ const WEEKDAYS: [&str; 7] = [
     "sunday",
 ];
 
-const MONTHS: [&str; 12] = [
+const MONTHS: [&str; 11] = [
     "january",
     "february",
     "march",
     "april",
-    "may",
     "june",
     "july",
     "august",
@@ -116,9 +115,13 @@ pub(crate) fn suggest(
 }
 
 fn rates_for(table: &Table) -> Rates<'_> {
+    rates_for_rows(&table.rows)
+}
+
+fn rates_for_rows(rows: &[Row]) -> Rates<'_> {
     let mut by_model: BTreeMap<&str, Vec<&Row>> = BTreeMap::new();
     let mut by_client: BTreeMap<&str, Vec<&Row>> = BTreeMap::new();
-    for row in &table.rows {
+    for row in rows {
         by_model.entry(row.model.as_str()).or_default().push(row);
         by_client.entry(row.client.as_str()).or_default().push(row);
     }
@@ -157,23 +160,32 @@ fn own_rate(row: &Row) -> Option<f64> {
     (evaluated.value > 0).then(|| prefill.value / f64::from(evaluated.value))
 }
 
-fn price_range(pairs: &[(Option<f64>, u32)], bulk: Option<f64>) -> Option<SavingsRange> {
-    let bulk = bulk?;
+struct Priced {
+    own: Option<f64>,
+    tokens: f64,
+    prefill: Option<f64>,
+    bulk: Option<f64>,
+}
+
+fn price_range(pairs: &[Priced]) -> Option<SavingsRange> {
     if pairs.is_empty() {
         return None;
     }
     let mut low = 0.0f64;
     let mut high = 0.0f64;
-    for &(own, tokens) in pairs {
-        let tokens = f64::from(tokens);
-        let (low_rate, high_rate) = match own {
+    let mut priced = false;
+    for pair in pairs {
+        let Some(bulk) = pair.bulk else { continue };
+        priced = true;
+        let (low_rate, high_rate) = match pair.own {
             Some(own) => (own.min(bulk), own.max(bulk)),
             None => (bulk, bulk),
         };
-        low += tokens * low_rate;
-        high += tokens * high_rate;
+        let cap = |value: f64| pair.prefill.map_or(value, |prefill| value.min(prefill));
+        low += cap(pair.tokens * low_rate);
+        high += cap(pair.tokens * high_rate);
     }
-    Some(SavingsRange {
+    priced.then_some(SavingsRange {
         low: Measured {
             value: low,
             source: Source::Estimate,
@@ -185,20 +197,24 @@ fn price_range(pairs: &[(Option<f64>, u32)], bulk: Option<f64>) -> Option<Saving
     })
 }
 
-fn flat_range(tokens: u32, bulk: Option<f64>) -> Option<SavingsRange> {
-    bulk.map(|rate| {
-        let value = f64::from(tokens) * rate;
-        SavingsRange {
-            low: Measured {
-                value,
-                source: Source::Estimate,
-            },
-            high: Measured {
-                value,
-                source: Source::Estimate,
-            },
-        }
-    })
+fn evaluated_head(row: &Row) -> f64 {
+    let Some(reused) = row.counts.reused_tokens else {
+        return 0.0;
+    };
+    let head = f64::from(row.composition.system.value + row.composition.tools.value);
+    let evaluated = (head - f64::from(reused.value)).clamp(0.0, head);
+    match row.counts.evaluated_tokens {
+        Some(count) => evaluated.min(f64::from(count.value)),
+        None => evaluated,
+    }
+}
+
+fn evaluated_system(row: &Row) -> f64 {
+    let Some(reused) = row.counts.reused_tokens else {
+        return 0.0;
+    };
+    let system = f64::from(row.composition.system.value);
+    (system - f64::from(reused.value)).clamp(0.0, system)
 }
 
 fn loss_savings<'a>(
@@ -208,7 +224,7 @@ fn loss_savings<'a>(
 ) -> (Option<Measured<u32>>, Option<SavingsRange>) {
     let mut tokens = 0u64;
     let mut source: Option<Source> = None;
-    let mut pairs: Vec<(Option<f64>, u32)> = Vec::new();
+    let mut pairs: Vec<Priced> = Vec::new();
     for &row in rows {
         let Some(loss) = get(row) else { continue };
         tokens += u64::from(loss.tokens);
@@ -218,13 +234,18 @@ fn loss_savings<'a>(
                 None => prefill.source,
             });
         }
-        pairs.push((own_rate(row), loss.tokens));
+        pairs.push(Priced {
+            own: own_rate(row),
+            tokens: f64::from(loss.tokens),
+            prefill: row.counts.prefill_ms.map(|m| m.value),
+            bulk,
+        });
     }
     let savings_tokens = (!pairs.is_empty()).then(|| Measured {
         value: u32::try_from(tokens).unwrap_or(u32::MAX),
         source: source.unwrap_or(Source::Estimate),
     });
-    let savings_ms = price_range(&pairs, bulk);
+    let savings_ms = price_range(&pairs);
     (savings_tokens, savings_ms)
 }
 
@@ -453,9 +474,37 @@ fn volatile_pattern(row: &Row, exchanges: &BTreeMap<u64, &Exchange>) -> Option<&
     if !walk.system_changed {
         return None;
     }
-    let message = cur.messages.get(walk.break_index?)?;
+    let index = walk.break_index?;
+    let message = cur.messages.get(index)?;
     let text = message.text.as_deref()?;
-    pattern_name(text)
+    let span = match prev.messages.get(index).and_then(|m| m.text.as_deref()) {
+        Some(prev_text) => changed_span(prev_text, text),
+        None => text,
+    };
+    pattern_name(span)
+}
+
+fn changed_span<'a>(prev: &str, cur: &'a str) -> &'a str {
+    let p: Vec<char> = prev.chars().collect();
+    let c: Vec<char> = cur.chars().collect();
+    let shortest = p.len().min(c.len());
+    let mut head = p.iter().zip(c.iter()).take_while(|(a, b)| a == b).count();
+    let mut tail = p
+        .iter()
+        .rev()
+        .zip(c.iter().rev())
+        .take(shortest - head)
+        .take_while(|(a, b)| a == b)
+        .count();
+    while head > 0 && c[head - 1].is_alphanumeric() {
+        head -= 1;
+    }
+    while tail > 0 && c[c.len() - tail].is_alphanumeric() {
+        tail -= 1;
+    }
+    let start: usize = c.iter().take(head).map(|ch| ch.len_utf8()).sum();
+    let end: usize = c.iter().take(c.len() - tail).map(|ch| ch.len_utf8()).sum();
+    &cur[start..end]
 }
 
 fn pattern_name(text: &str) -> Option<&'static str> {
@@ -566,6 +615,36 @@ fn client_tools_source(table: &Table, client: &str) -> Source {
         .unwrap_or(Source::Estimate)
 }
 
+fn tool_priced_rows(
+    table: &Table,
+    client: &str,
+    per_row_tokens: f64,
+    offered: u64,
+) -> (Vec<Priced>, Vec<u64>) {
+    let rows: Vec<&Row> = table
+        .rows
+        .iter()
+        .filter(|r| r.client == client && r.kind != RowKind::SideCall)
+        .collect();
+    let share = offered as f64 / rows.len().max(1) as f64;
+    let mut pairs = Vec::new();
+    let mut contributing = Vec::new();
+    for row in rows {
+        let evaluated = evaluated_head(row).min(per_row_tokens);
+        if evaluated <= 0.0 {
+            continue;
+        }
+        contributing.push(row.id);
+        pairs.push(Priced {
+            own: own_rate(row),
+            tokens: evaluated * share,
+            prefill: row.counts.prefill_ms.map(|m| m.value),
+            bulk: None,
+        });
+    }
+    (pairs, contributing)
+}
+
 fn remove_unused_tool(table: &Table, rates: &Rates, findings: &[Finding]) -> Vec<Suggestion> {
     let mut out = Vec::new();
     for finding in findings {
@@ -597,16 +676,22 @@ fn remove_unused_tool(table: &Table, rates: &Rates, findings: &[Finding]) -> Vec
             continue;
         };
         let tokens = u32::try_from(schema_tokens.saturating_mul(offered)).unwrap_or(u32::MAX);
+        let (mut priced, contributing) =
+            tool_priced_rows(table, client, schema_tokens as f64, offered);
+        let bulk = rates.client.get(client).copied();
+        for pair in &mut priced {
+            pair.bulk = bulk;
+        }
         out.push(Suggestion {
             kind: SuggestionKind::RemoveUnusedTool,
             model: None,
             client: Some(client.to_string()),
-            rows: Vec::new(),
+            rows: contributing,
             savings_tokens: Some(Measured {
                 value: tokens,
                 source: client_tools_source(table, client),
             }),
-            savings_ms: flat_range(tokens, rates.client.get(client).copied()),
+            savings_ms: price_range(&priced),
             confidence: finding.confidence,
             additive: false,
             evidence: json!({
@@ -653,16 +738,22 @@ fn shrink_tool_schema(table: &Table, rates: &Rates, findings: &[Finding]) -> Vec
         };
         let offered = u64::from(usage.offered);
         let tokens = u32::try_from((schema_tokens - threshold) * offered).unwrap_or(u32::MAX);
+        let (mut priced, contributing) =
+            tool_priced_rows(table, client, (schema_tokens - threshold) as f64, offered);
+        let bulk = rates.client.get(client).copied();
+        for pair in &mut priced {
+            pair.bulk = bulk;
+        }
         out.push(Suggestion {
             kind: SuggestionKind::ShrinkToolSchema,
             model: None,
             client: Some(client.to_string()),
-            rows: Vec::new(),
+            rows: contributing,
             savings_tokens: Some(Measured {
                 value: tokens,
                 source: client_tools_source(table, client),
             }),
-            savings_ms: flat_range(tokens, rates.client.get(client).copied()),
+            savings_ms: price_range(&priced),
             confidence: finding.confidence,
             additive: false,
             evidence: json!({
@@ -699,11 +790,22 @@ fn shrink_system_prompt(
             continue;
         }
         let mut tokens = 0u64;
-        let mut pairs: Vec<(Option<f64>, u32)> = Vec::new();
+        let mut pairs: Vec<Priced> = Vec::new();
+        let mut contributing = Vec::new();
         for row in &counting {
             let saving = u64::from(row.composition.system.value) - threshold;
             tokens += saving;
-            pairs.push((own_rate(row), u32::try_from(saving).unwrap_or(u32::MAX)));
+            let evaluated = evaluated_system(row).min(saving as f64);
+            if evaluated <= 0.0 {
+                continue;
+            }
+            contributing.push(row.id);
+            pairs.push(Priced {
+                own: own_rate(row),
+                tokens: evaluated,
+                prefill: row.counts.prefill_ms.map(|m| m.value),
+                bulk: None,
+            });
         }
         let source = counting
             .iter()
@@ -714,16 +816,19 @@ fn shrink_system_prompt(
             .model
             .as_deref()
             .and_then(|model| rates.model.get(model).copied());
+        for pair in &mut pairs {
+            pair.bulk = bulk;
+        }
         out.push(Suggestion {
             kind: SuggestionKind::ShrinkSystemPrompt,
             model: finding.model.clone(),
             client: finding.client.clone(),
-            rows: finding.rows.clone(),
+            rows: contributing,
             savings_tokens: Some(Measured {
                 value: u32::try_from(tokens).unwrap_or(u32::MAX),
                 source,
             }),
-            savings_ms: price_range(&pairs, bulk),
+            savings_ms: price_range(&pairs),
             confidence: finding.confidence,
             additive: false,
             evidence: json!({
@@ -780,6 +885,44 @@ fn move_side_calls_off_model(
         });
     }
     out
+}
+
+pub fn combined_loss_bound(rows: &[Row], suggestions: &[Suggestion]) -> Option<SavingsRange> {
+    let loss_kinds = [
+        SuggestionKind::StabilizePromptTail,
+        SuggestionKind::StabilizeSystemPrompt,
+        SuggestionKind::VolatilePromptContent,
+        SuggestionKind::MoveSideCallsOffModel,
+    ];
+    let ids: BTreeSet<u64> = suggestions
+        .iter()
+        .filter(|s| loss_kinds.contains(&s.kind))
+        .flat_map(|s| s.rows.iter().copied())
+        .collect();
+    if ids.is_empty() {
+        return None;
+    }
+    let rates = rates_for_rows(rows);
+    let by_id: BTreeMap<u64, &Row> = rows.iter().map(|r| (r.id, r)).collect();
+    let mut pairs = Vec::new();
+    for id in ids {
+        let Some(row) = by_id.get(&id) else { continue };
+        if !row.loss_measured {
+            continue;
+        }
+        let tokens = row.lost_client.as_ref().map_or(0, |l| l.tokens)
+            + row.lost_external.as_ref().map_or(0, |l| l.tokens);
+        if tokens == 0 {
+            continue;
+        }
+        pairs.push(Priced {
+            own: own_rate(row),
+            tokens: f64::from(tokens),
+            prefill: row.counts.prefill_ms.map(|m| m.value),
+            bulk: rates.model.get(row.model.as_str()).copied(),
+        });
+    }
+    price_range(&pairs)
 }
 
 fn order(a: &Suggestion, b: &Suggestion) -> Ordering {
@@ -900,6 +1043,14 @@ mod tests {
         row
     }
 
+    fn reused(mut row: Row, tokens: u32) -> Row {
+        row.counts.reused_tokens = Some(Measured {
+            value: tokens,
+            source: Source::Server,
+        });
+        row
+    }
+
     fn loss(cause: &str, tokens: u32) -> Loss {
         Loss {
             cause: cause.into(),
@@ -1000,7 +1151,7 @@ mod tests {
             })
         );
         let range = s.savings_ms.unwrap();
-        assert_eq!((range.low.value, range.high.value), (10000.0, 10000.0));
+        assert_eq!((range.low.value, range.high.value), (2000.0, 2000.0));
         assert_eq!(range.low.source, Source::Estimate);
         assert_eq!(range.high.source, Source::Estimate);
         assert_eq!(s.confidence, Confidence::Medium);
@@ -1192,7 +1343,7 @@ mod tests {
             })
         );
         let range = s.savings_ms.unwrap();
-        assert_eq!((range.low.value, range.high.value), (5000.0, 5000.0));
+        assert_eq!((range.low.value, range.high.value), (2000.0, 2000.0));
         assert_eq!(s.confidence, Confidence::High);
         assert!(!s.additive);
         assert_eq!(
@@ -1307,50 +1458,145 @@ mod tests {
         assert_eq!(pattern_name("no pattern here"), None);
         assert_eq!(pattern_name("call 555-1234"), None);
         assert_eq!(pattern_name("version 1.2.3"), None);
+        assert_eq!(pattern_name("You may use tools"), None);
     }
 
     #[test]
-    fn remove_unused_tool_prices_at_the_client_bulk_rate() {
-        let mut rows = vec![
-            served_row(row(1), 100, 1000.0),
-            served_row(row(2), 100, 1000.0),
+    fn changed_span_isolates_the_edit_at_word_boundaries() {
+        assert_eq!(
+            changed_span(
+                "Meeting at 10:30. Be helpful.",
+                "Meeting at 10:30. Be concise."
+            ),
+            "concise"
+        );
+        assert_eq!(
+            changed_span("Today is Monday.", "Today is Tuesday."),
+            "Tuesday"
+        );
+        assert_eq!(changed_span("abc", "abcd"), "abcd");
+    }
+
+    #[test]
+    fn volatile_prompt_content_matches_only_the_changed_span() {
+        let user = |hash: &str| msg("user", hash, "h", "t", None);
+        let assistant = |hash: &str| msg("assistant", hash, "h", "t", None);
+        let exchanges = vec![
+            exchange(
+                1,
+                vec![
+                    sys("s1", "h1", "t1", Some("Meeting at 10:30. Be helpful.")),
+                    user("u1"),
+                ],
+            ),
+            exchange(
+                2,
+                vec![
+                    sys("s2", "h2", "t2", Some("Meeting at 10:30. Be concise.")),
+                    user("u1"),
+                    assistant("a1"),
+                ],
+            ),
+            exchange(
+                3,
+                vec![
+                    sys("s3", "h3", "t3", Some("Meeting at 10:30. Be brief.")),
+                    user("u1"),
+                    assistant("a1"),
+                    user("u2"),
+                ],
+            ),
         ];
-        rows[0].composition.tools = Measured {
+        let mut rows: Vec<Row> = (1..=3).map(|id| served_row(row(id), 100, 1000.0)).collect();
+        rows[1].linked_to = Some(1);
+        rows[1].break_cause = Some(BreakCause::SystemChanged);
+        rows[2].linked_to = Some(2);
+        rows[2].break_cause = Some(BreakCause::SystemChanged);
+        let suggestions = suggest(
+            &exchanges,
+            &table(rows, Vec::new()),
+            &[],
+            &Config::default(),
+        );
+        assert!(
+            suggestions
+                .iter()
+                .all(|s| s.kind != SuggestionKind::VolatilePromptContent)
+        );
+    }
+
+    #[test]
+    fn combined_loss_bound_counts_each_row_once() {
+        let mut r1 = served_row(row(1), 500, 1000.0);
+        r1.loss_measured = true;
+        r1.lost_client = Some(loss("system_changed", 400));
+        let mut r2 = served_row(row(2), 500, 1000.0);
+        r2.loss_measured = true;
+        r2.lost_client = Some(loss("system_changed", 300));
+        let rows = vec![r1, r2];
+        let mk = |kind: SuggestionKind, ids: Vec<u64>| Suggestion {
+            kind,
+            model: Some("m".into()),
+            client: None,
+            rows: ids,
+            savings_tokens: None,
+            savings_ms: None,
+            confidence: Confidence::Medium,
+            additive: false,
+            evidence: Value::Null,
+        };
+        let suggestions = vec![
+            mk(SuggestionKind::StabilizePromptTail, vec![1, 2]),
+            mk(SuggestionKind::VolatilePromptContent, vec![1, 2]),
+            mk(SuggestionKind::RemoveUnusedTool, vec![1]),
+        ];
+        let bound = combined_loss_bound(&rows, &suggestions).unwrap();
+        assert_eq!((bound.low.value, bound.high.value), (1400.0, 1400.0));
+        assert!(combined_loss_bound(&rows, &[]).is_none());
+    }
+
+    #[test]
+    fn remove_unused_tool_prices_only_evaluated_head_tokens() {
+        let mut warm = served_row(row(1), 100, 1000.0);
+        warm.composition.tools = Measured {
             value: 100,
             source: Source::Tokenizer,
         };
-        rows[1].composition.tools = Measured {
+        let warm = reused(warm, 100);
+        let mut cold = served_row(row(2), 100, 1000.0);
+        cold.composition.tools = Measured {
             value: 100,
             source: Source::Proxy,
         };
-        let table = table(rows, Vec::new());
+        let cold = reused(cold, 0);
+        let table = table(vec![warm, cold], Vec::new());
         let mut f = finding(FindingKind::UnusedTool);
         f.client = Some("c".into());
         f.context_tokens = Some(500);
         f.confidence = Confidence::High;
-        f.evidence = json!({"tool": "ls", "offered": 10, "days": 20.0, "sessions": 6});
+        f.evidence = json!({"tool": "ls", "offered": 2, "days": 20.0, "sessions": 6});
         let suggestions = suggest(&[], &table, &[f], &Config::default());
         assert_eq!(suggestions.len(), 1);
         let s = &suggestions[0];
         assert_eq!(s.kind, SuggestionKind::RemoveUnusedTool);
         assert_eq!(s.model, None);
         assert_eq!(s.client.as_deref(), Some("c"));
-        assert!(s.rows.is_empty());
+        assert_eq!(s.rows, vec![2]);
         assert_eq!(
             s.savings_tokens,
             Some(Measured {
-                value: 5000,
+                value: 1000,
                 source: Source::Proxy
             })
         );
         let range = s.savings_ms.unwrap();
-        assert_eq!((range.low.value, range.high.value), (50000.0, 50000.0));
+        assert_eq!((range.low.value, range.high.value), (1000.0, 1000.0));
         assert_eq!(range.low.source, Source::Estimate);
         assert_eq!(s.confidence, Confidence::High);
         assert!(!s.additive);
         assert_eq!(
             s.evidence,
-            json!({"tool": "ls", "offered": 10, "schema_tokens": 500})
+            json!({"tool": "ls", "offered": 2, "schema_tokens": 500})
         );
     }
 
@@ -1386,7 +1632,21 @@ mod tests {
 
     #[test]
     fn shrink_tool_schema_uses_the_tool_usage_offered() {
-        let table = table(vec![served_row(row(1), 100, 1000.0)], vec![tool_usage()]);
+        let mut r1 = served_row(row(1), 100, 1000.0);
+        r1.composition.tools = Measured {
+            value: 200,
+            source: Source::Server,
+        };
+        let r1 = reused(r1, 0);
+        let mut r2 = served_row(row(2), 100, 1000.0);
+        r2.composition.tools = Measured {
+            value: 200,
+            source: Source::Server,
+        };
+        let r2 = reused(r2, 0);
+        let mut usage = tool_usage();
+        usage.offered = 2;
+        let table = table(vec![r1, r2], vec![usage]);
         let mut f = finding(FindingKind::LargeToolSchema);
         f.client = Some("c".into());
         f.confidence = Confidence::High;
@@ -1396,20 +1656,20 @@ mod tests {
         let s = &suggestions[0];
         assert_eq!(s.kind, SuggestionKind::ShrinkToolSchema);
         assert_eq!(s.model, None);
-        assert!(s.rows.is_empty());
+        assert_eq!(s.rows, vec![1, 2]);
         assert_eq!(
             s.savings_tokens,
             Some(Measured {
-                value: 2000,
-                source: Source::Estimate
+                value: 400,
+                source: Source::Server
             })
         );
         let range = s.savings_ms.unwrap();
-        assert_eq!((range.low.value, range.high.value), (20000.0, 20000.0));
+        assert_eq!((range.low.value, range.high.value), (2000.0, 2000.0));
         assert!(!s.additive);
         assert_eq!(
             s.evidence,
-            json!({"tool": "ls", "schema_tokens": 1000, "threshold": 800, "offered": 10})
+            json!({"tool": "ls", "schema_tokens": 1000, "threshold": 800, "offered": 2})
         );
     }
 
@@ -1429,11 +1689,13 @@ mod tests {
             value: 1000,
             source: Source::Tokenizer,
         };
+        let r1 = reused(r1, 0);
         let mut r2 = served_row(row(2), 100, 1000.0);
         r2.composition.system = Measured {
             value: 900,
             source: Source::Estimate,
         };
+        let r2 = reused(r2, 850);
         let table = table(vec![r1, r2], Vec::new());
         let mut f = finding(FindingKind::LargeSystemPrompt);
         f.model = Some("m".into());
@@ -1454,7 +1716,7 @@ mod tests {
             })
         );
         let range = s.savings_ms.unwrap();
-        assert_eq!((range.low.value, range.high.value), (3000.0, 3000.0));
+        assert_eq!((range.low.value, range.high.value), (1500.0, 1500.0));
         assert_eq!(s.confidence, Confidence::High);
         assert!(!s.additive);
         assert_eq!(
@@ -1480,13 +1742,13 @@ mod tests {
 
     #[test]
     fn move_side_calls_off_model_sums_external_losses() {
-        let mut r5 = served_row(row(5), 100, 1000.0);
+        let mut r5 = served_row(row(5), 500, 1000.0);
         r5.cause = Some(Cause::SideCall);
         r5.lost_external = Some(loss("side_call", 400));
-        let mut r6 = served_row(row(6), 100, 1000.0);
+        let mut r6 = served_row(row(6), 500, 1000.0);
         r6.cause = Some(Cause::SideCall);
-        r6.lost_external = Some(loss("side_call", 600));
-        let mut r7 = served_row(row(7), 100, 1000.0);
+        r6.lost_external = Some(loss("side_call", 300));
+        let mut r7 = served_row(row(7), 500, 1000.0);
         r7.cause = Some(Cause::OtherModel);
         r7.lost_external = Some(loss("other_model", 999));
         let table = table(vec![r5, r6, r7], Vec::new());
@@ -1505,12 +1767,12 @@ mod tests {
         assert_eq!(
             s.savings_tokens,
             Some(Measured {
-                value: 1000,
+                value: 700,
                 source: Source::Server
             })
         );
         let range = s.savings_ms.unwrap();
-        assert_eq!((range.low.value, range.high.value), (10000.0, 10000.0));
+        assert_eq!((range.low.value, range.high.value), (1400.0, 1400.0));
         assert_eq!(s.confidence, Confidence::Medium);
         assert!(!s.additive);
         assert_eq!(
@@ -1545,16 +1807,45 @@ mod tests {
 
     #[test]
     fn pricing_range_low_is_at_most_high() {
-        let range = price_range(&[(Some(10.0), 100), (Some(5.0), 100)], Some(7.5)).unwrap();
+        let priced =
+            |own: Option<f64>, tokens: f64, prefill: Option<f64>, bulk: Option<f64>| Priced {
+                own,
+                tokens,
+                prefill,
+                bulk,
+            };
+        let range = price_range(&[
+            priced(Some(10.0), 100.0, None, Some(7.5)),
+            priced(Some(5.0), 100.0, None, Some(7.5)),
+        ])
+        .unwrap();
         assert_eq!(range.low.value, 1250.0);
         assert_eq!(range.high.value, 1750.0);
         assert!(range.low.value <= range.high.value);
         assert_eq!(range.low.source, Source::Estimate);
         assert_eq!(range.high.source, Source::Estimate);
-        let flat = price_range(&[(None, 100)], Some(7.5)).unwrap();
+        let flat = price_range(&[priced(None, 100.0, None, Some(7.5))]).unwrap();
         assert_eq!((flat.low.value, flat.high.value), (750.0, 750.0));
-        assert!(price_range(&[(Some(10.0), 100)], None).is_none());
-        assert!(price_range(&[], Some(7.5)).is_none());
+        assert!(price_range(&[priced(Some(10.0), 100.0, None, None)]).is_none());
+        assert!(price_range(&[]).is_none());
+    }
+
+    #[test]
+    fn pricing_range_caps_each_row_at_its_prefill() {
+        let priced =
+            |own: Option<f64>, tokens: f64, prefill: Option<f64>, bulk: Option<f64>| Priced {
+                own,
+                tokens,
+                prefill,
+                bulk,
+            };
+        let range = price_range(&[
+            priced(Some(10.0), 100.0, Some(500.0), Some(7.5)),
+            priced(Some(10.0), 100.0, None, Some(7.5)),
+        ])
+        .unwrap();
+        assert_eq!(range.low.value, 500.0 + 750.0);
+        assert_eq!(range.high.value, 500.0 + 1000.0);
     }
 
     #[test]

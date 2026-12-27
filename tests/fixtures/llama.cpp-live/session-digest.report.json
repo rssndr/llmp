@@ -1,0 +1,1291 @@
+{
+  "v": 1,
+  "window": {
+    "start_ms": 1798307035552,
+    "end_ms": 1798307041939,
+    "days": 0.00007392361111111111
+  },
+  "coverage": {
+    "records": 14,
+    "analysed": 12,
+    "skipped": {
+      "not_chat": 2,
+      "error": 0,
+      "non_2xx": 0,
+      "unparsed": 0
+    },
+    "paths": {
+      "/v1/models": 2
+    },
+    "bad_lines": 0,
+    "turns": 11,
+    "conversations": 4,
+    "turns_with_reuse": 11,
+    "turns_with_timing": 11
+  },
+  "servers": [
+    {
+      "api": "openai_chat",
+      "fields": [
+        "prompt_tokens",
+        "completion_tokens",
+        "reused_tokens",
+        "evaluated_tokens",
+        "prefill_ms",
+        "decode_ms"
+      ]
+    }
+  ],
+  "time": {
+    "prefill_ms": {
+      "value": 1152.393,
+      "source": "server"
+    },
+    "lost_ms": {
+      "value": 262.89319517634095,
+      "source": "server"
+    },
+    "lost_tokens": 915,
+    "by_cause": {
+      "system_changed": {
+        "tokens": 915,
+        "ms": {
+          "value": 262.89319517634095,
+          "source": "server"
+        },
+        "rows": 4
+      }
+    }
+  },
+  "composition": {
+    "system": 2798,
+    "tools": 1954,
+    "history": 80,
+    "new_content": 763
+  },
+  "clients": [
+    {
+      "client": "real-agent/1",
+      "user_agent": "real-agent/1",
+      "requests": 8,
+      "conversations": 2,
+      "tools": [
+        "list_dir",
+        "read_file",
+        "run_tests",
+        "search_code",
+        "write_file"
+      ]
+    },
+    {
+      "client": "real-agent/2",
+      "user_agent": "real-agent/2",
+      "requests": 4,
+      "conversations": 2,
+      "tools": [
+        "list_dir",
+        "read_file"
+      ]
+    }
+  ],
+  "tools": [
+    {
+      "client": "real-agent/1",
+      "name": "list_dir",
+      "schema_tokens": 47,
+      "offered": 7,
+      "called": 1
+    },
+    {
+      "client": "real-agent/1",
+      "name": "read_file",
+      "schema_tokens": 46,
+      "offered": 7,
+      "called": 1
+    },
+    {
+      "client": "real-agent/1",
+      "name": "run_tests",
+      "schema_tokens": 37,
+      "offered": 7,
+      "called": 0
+    },
+    {
+      "client": "real-agent/1",
+      "name": "search_code",
+      "schema_tokens": 49,
+      "offered": 7,
+      "called": 0
+    },
+    {
+      "client": "real-agent/1",
+      "name": "write_file",
+      "schema_tokens": 55,
+      "offered": 7,
+      "called": 0
+    },
+    {
+      "client": "real-agent/2",
+      "name": "list_dir",
+      "schema_tokens": 53,
+      "offered": 4,
+      "called": 1
+    },
+    {
+      "client": "real-agent/2",
+      "name": "read_file",
+      "schema_tokens": 51,
+      "offered": 4,
+      "called": 1
+    }
+  ],
+  "findings": [
+    {
+      "kind": "prefix_break",
+      "model": "/home/user/models/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
+      "client": "real-agent/1",
+      "rows": [
+        4,
+        6,
+        9,
+        12
+      ],
+      "lost_tokens": 915,
+      "lost_ms": {
+        "value": 262.89319517634095,
+        "source": "server"
+      },
+      "context_tokens": null,
+      "confidence": "medium",
+      "evidence": {
+        "break_cause": "system_changed",
+        "broken": 4,
+        "links": 5,
+        "share": 0.8
+      }
+    },
+    {
+      "kind": "side_call_on_conversation_model",
+      "model": "/home/user/models/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
+      "client": null,
+      "rows": [
+        3
+      ],
+      "lost_tokens": 0,
+      "lost_ms": null,
+      "context_tokens": null,
+      "confidence": "medium",
+      "evidence": {
+        "clients": [
+          "real-agent/1"
+        ],
+        "shapes": {
+          "structured": 1
+        },
+        "side_calls": 1,
+        "turns_after_side_calls": 1
+      }
+    },
+    {
+      "kind": "unused_tool",
+      "model": null,
+      "client": "real-agent/1",
+      "rows": [],
+      "lost_tokens": null,
+      "lost_ms": null,
+      "context_tokens": 55,
+      "confidence": "low",
+      "evidence": {
+        "days": 0.00006954861111111112,
+        "offered": 7,
+        "schema_tokens": 55,
+        "sessions": 2,
+        "tool": "write_file"
+      }
+    },
+    {
+      "kind": "unused_tool",
+      "model": null,
+      "client": "real-agent/1",
+      "rows": [],
+      "lost_tokens": null,
+      "lost_ms": null,
+      "context_tokens": 49,
+      "confidence": "low",
+      "evidence": {
+        "days": 0.00006954861111111112,
+        "offered": 7,
+        "schema_tokens": 49,
+        "sessions": 2,
+        "tool": "search_code"
+      }
+    },
+    {
+      "kind": "unused_tool",
+      "model": null,
+      "client": "real-agent/1",
+      "rows": [],
+      "lost_tokens": null,
+      "lost_ms": null,
+      "context_tokens": 37,
+      "confidence": "low",
+      "evidence": {
+        "days": 0.00006954861111111112,
+        "offered": 7,
+        "schema_tokens": 37,
+        "sessions": 2,
+        "tool": "run_tests"
+      }
+    }
+  ],
+  "windows": null,
+  "suggestions": [
+    {
+      "kind": "stabilize_prompt_tail",
+      "model": "/home/user/models/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
+      "client": "real-agent/1",
+      "rows": [
+        4,
+        6,
+        9,
+        12
+      ],
+      "savings_tokens": {
+        "value": 915,
+        "source": "server"
+      },
+      "savings_ms": {
+        "low": {
+          "value": 262.89319517634095,
+          "source": "estimate"
+        },
+        "high": {
+          "value": 338.2461522478277,
+          "source": "estimate"
+        }
+      },
+      "confidence": "medium",
+      "additive": false,
+      "evidence": {
+        "breaks": 4,
+        "links": 5,
+        "role": "system"
+      }
+    },
+    {
+      "kind": "remove_unused_tool",
+      "model": null,
+      "client": "real-agent/1",
+      "rows": [
+        1,
+        2,
+        4,
+        6,
+        9,
+        12,
+        14
+      ],
+      "savings_tokens": {
+        "value": 385,
+        "source": "estimate"
+      },
+      "savings_ms": {
+        "low": {
+          "value": 91.96290865650546,
+          "source": "estimate"
+        },
+        "high": {
+          "value": 100.86760187651063,
+          "source": "estimate"
+        }
+      },
+      "confidence": "low",
+      "additive": false,
+      "evidence": {
+        "offered": 7,
+        "schema_tokens": 55,
+        "tool": "write_file"
+      }
+    },
+    {
+      "kind": "remove_unused_tool",
+      "model": null,
+      "client": "real-agent/1",
+      "rows": [
+        1,
+        2,
+        4,
+        6,
+        9,
+        12,
+        14
+      ],
+      "savings_tokens": {
+        "value": 343,
+        "source": "estimate"
+      },
+      "savings_ms": {
+        "low": {
+          "value": 81.99468817650325,
+          "source": "estimate"
+        },
+        "high": {
+          "value": 90.02966520524808,
+          "source": "estimate"
+        }
+      },
+      "confidence": "low",
+      "additive": false,
+      "evidence": {
+        "offered": 7,
+        "schema_tokens": 49,
+        "tool": "search_code"
+      }
+    },
+    {
+      "kind": "remove_unused_tool",
+      "model": null,
+      "client": "real-agent/1",
+      "rows": [
+        1,
+        2,
+        4,
+        6,
+        9,
+        12,
+        14
+      ],
+      "savings_tokens": {
+        "value": 259,
+        "source": "estimate"
+      },
+      "savings_ms": {
+        "low": {
+          "value": 62.05824721649884,
+          "source": "estimate"
+        },
+        "high": {
+          "value": 68.35379186272294,
+          "source": "estimate"
+        }
+      },
+      "confidence": "low",
+      "additive": false,
+      "evidence": {
+        "offered": 7,
+        "schema_tokens": 37,
+        "tool": "run_tests"
+      }
+    },
+    {
+      "kind": "move_side_calls_off_model",
+      "model": "/home/user/models/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
+      "client": null,
+      "rows": [],
+      "savings_tokens": null,
+      "savings_ms": null,
+      "confidence": "medium",
+      "additive": false,
+      "evidence": {
+        "shapes": {
+          "structured": 1
+        },
+        "side_calls": 1,
+        "turns_after_side_calls": 1
+      }
+    }
+  ],
+  "rows": [
+    {
+      "id": 1,
+      "api": "openai_chat",
+      "model": "/home/user/models/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
+      "client": "real-agent/1",
+      "t_start_ms": 1798307035552,
+      "kind": "turn",
+      "side_call_shape": null,
+      "session": 1,
+      "conversation": 1,
+      "turn": 1,
+      "counts": {
+        "prompt_tokens": {
+          "value": 521,
+          "source": "server"
+        },
+        "completion_tokens": {
+          "value": 49,
+          "source": "server"
+        },
+        "reused_tokens": {
+          "value": 139,
+          "source": "server"
+        },
+        "evaluated_tokens": {
+          "value": 382,
+          "source": "server"
+        },
+        "prefill_ms": {
+          "value": 110.052,
+          "source": "server"
+        },
+        "decode_ms": {
+          "value": 348.498,
+          "source": "server"
+        },
+        "load_ms": null
+      },
+      "composition": {
+        "system": {
+          "value": 294,
+          "source": "estimate"
+        },
+        "tools": {
+          "value": 213,
+          "source": "estimate"
+        },
+        "history": {
+          "value": 0,
+          "source": "estimate"
+        },
+        "new_content": {
+          "value": 13,
+          "source": "estimate"
+        }
+      },
+      "linked_to": null,
+      "new_conversation": false,
+      "prefix_tokens": null,
+      "break_cause": null,
+      "compaction": false,
+      "predicted_reuse": null,
+      "observed_reuse": null,
+      "cause": null,
+      "lost_client": null,
+      "lost_external": null,
+      "side_calls_between": [],
+      "other_conversations_between": [],
+      "other_domains_between": [],
+      "loss_measured": false
+    },
+    {
+      "id": 2,
+      "api": "openai_chat",
+      "model": "/home/user/models/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
+      "client": "real-agent/1",
+      "t_start_ms": 1798307036033,
+      "kind": "turn",
+      "side_call_shape": null,
+      "session": 1,
+      "conversation": 1,
+      "turn": 2,
+      "counts": {
+        "prompt_tokens": {
+          "value": 574,
+          "source": "server"
+        },
+        "completion_tokens": {
+          "value": 65,
+          "source": "server"
+        },
+        "reused_tokens": {
+          "value": 521,
+          "source": "server"
+        },
+        "evaluated_tokens": {
+          "value": 53,
+          "source": "server"
+        },
+        "prefill_ms": {
+          "value": 40.276,
+          "source": "server"
+        },
+        "decode_ms": {
+          "value": 443.714,
+          "source": "server"
+        },
+        "load_ms": null
+      },
+      "composition": {
+        "system": {
+          "value": 303,
+          "source": "estimate"
+        },
+        "tools": {
+          "value": 220,
+          "source": "estimate"
+        },
+        "history": {
+          "value": 13,
+          "source": "estimate"
+        },
+        "new_content": {
+          "value": 38,
+          "source": "estimate"
+        }
+      },
+      "linked_to": 1,
+      "new_conversation": false,
+      "prefix_tokens": 536,
+      "break_cause": null,
+      "compaction": false,
+      "predicted_reuse": 0.934375,
+      "observed_reuse": 0.9076655052264808,
+      "cause": null,
+      "lost_client": null,
+      "lost_external": null,
+      "side_calls_between": [],
+      "other_conversations_between": [],
+      "other_domains_between": [],
+      "loss_measured": true
+    },
+    {
+      "id": 3,
+      "api": "openai_chat",
+      "model": "/home/user/models/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
+      "client": "real-agent/1",
+      "t_start_ms": 1798307036528,
+      "kind": "side_call",
+      "side_call_shape": "structured",
+      "session": 1,
+      "conversation": null,
+      "turn": null,
+      "counts": {
+        "prompt_tokens": {
+          "value": 39,
+          "source": "server"
+        },
+        "completion_tokens": {
+          "value": 12,
+          "source": "server"
+        },
+        "reused_tokens": {
+          "value": 34,
+          "source": "server"
+        },
+        "evaluated_tokens": {
+          "value": 5,
+          "source": "server"
+        },
+        "prefill_ms": {
+          "value": 17.383,
+          "source": "server"
+        },
+        "decode_ms": {
+          "value": 77.183,
+          "source": "server"
+        },
+        "load_ms": null
+      },
+      "composition": {
+        "system": {
+          "value": 17,
+          "source": "estimate"
+        },
+        "tools": {
+          "value": 0,
+          "source": "estimate"
+        },
+        "history": {
+          "value": 0,
+          "source": "estimate"
+        },
+        "new_content": {
+          "value": 22,
+          "source": "estimate"
+        }
+      },
+      "linked_to": null,
+      "new_conversation": false,
+      "prefix_tokens": null,
+      "break_cause": null,
+      "compaction": false,
+      "predicted_reuse": null,
+      "observed_reuse": null,
+      "cause": null,
+      "lost_client": null,
+      "lost_external": null,
+      "side_calls_between": [],
+      "other_conversations_between": [],
+      "other_domains_between": [],
+      "loss_measured": false
+    },
+    {
+      "id": 4,
+      "api": "openai_chat",
+      "model": "/home/user/models/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
+      "client": "real-agent/1",
+      "t_start_ms": 1798307036637,
+      "kind": "turn",
+      "side_call_shape": null,
+      "session": 1,
+      "conversation": 1,
+      "turn": 3,
+      "counts": {
+        "prompt_tokens": {
+          "value": 656,
+          "source": "server"
+        },
+        "completion_tokens": {
+          "value": 128,
+          "source": "server"
+        },
+        "reused_tokens": {
+          "value": 161,
+          "source": "server"
+        },
+        "evaluated_tokens": {
+          "value": 495,
+          "source": "server"
+        },
+        "prefill_ms": {
+          "value": 115.091,
+          "source": "server"
+        },
+        "decode_ms": {
+          "value": 927.884,
+          "source": "server"
+        },
+        "load_ms": null
+      },
+      "composition": {
+        "system": {
+          "value": 313,
+          "source": "estimate"
+        },
+        "tools": {
+          "value": 226,
+          "source": "estimate"
+        },
+        "history": {
+          "value": 0,
+          "source": "estimate"
+        },
+        "new_content": {
+          "value": 117,
+          "source": "estimate"
+        }
+      },
+      "linked_to": 2,
+      "new_conversation": false,
+      "prefix_tokens": 0,
+      "break_cause": "system_changed",
+      "compaction": false,
+      "predicted_reuse": 0.0,
+      "observed_reuse": 0.24542682926829268,
+      "cause": null,
+      "lost_client": {
+        "cause": "system_changed",
+        "tokens": 177,
+        "ms": {
+          "value": 41.15375151515151,
+          "source": "server"
+        }
+      },
+      "lost_external": null,
+      "side_calls_between": [
+        3
+      ],
+      "other_conversations_between": [],
+      "other_domains_between": [],
+      "loss_measured": true
+    },
+    {
+      "id": 5,
+      "api": "openai_chat",
+      "model": "/home/user/models/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
+      "client": "real-agent/2",
+      "t_start_ms": 1798307037546,
+      "kind": "turn",
+      "side_call_shape": null,
+      "session": 1,
+      "conversation": 2,
+      "turn": 1,
+      "counts": {
+        "prompt_tokens": {
+          "value": 390,
+          "source": "server"
+        },
+        "completion_tokens": {
+          "value": 57,
+          "source": "server"
+        },
+        "reused_tokens": {
+          "value": 368,
+          "source": "server"
+        },
+        "evaluated_tokens": {
+          "value": 22,
+          "source": "server"
+        },
+        "prefill_ms": {
+          "value": 39.328,
+          "source": "server"
+        },
+        "decode_ms": {
+          "value": 568.882,
+          "source": "server"
+        },
+        "load_ms": null
+      },
+      "composition": {
+        "system": {
+          "value": 293,
+          "source": "estimate"
+        },
+        "tools": {
+          "value": 84,
+          "source": "estimate"
+        },
+        "history": {
+          "value": 0,
+          "source": "estimate"
+        },
+        "new_content": {
+          "value": 13,
+          "source": "estimate"
+        }
+      },
+      "linked_to": null,
+      "new_conversation": false,
+      "prefix_tokens": null,
+      "break_cause": null,
+      "compaction": false,
+      "predicted_reuse": null,
+      "observed_reuse": null,
+      "cause": null,
+      "lost_client": null,
+      "lost_external": null,
+      "side_calls_between": [],
+      "other_conversations_between": [],
+      "other_domains_between": [],
+      "loss_measured": false
+    },
+    {
+      "id": 6,
+      "api": "openai_chat",
+      "model": "/home/user/models/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
+      "client": "real-agent/1",
+      "t_start_ms": 1798307037699,
+      "kind": "turn",
+      "side_call_shape": null,
+      "session": 1,
+      "conversation": 1,
+      "turn": 4,
+      "counts": {
+        "prompt_tokens": {
+          "value": 678,
+          "source": "server"
+        },
+        "completion_tokens": {
+          "value": 128,
+          "source": "server"
+        },
+        "reused_tokens": {
+          "value": 160,
+          "source": "server"
+        },
+        "evaluated_tokens": {
+          "value": 518,
+          "source": "server"
+        },
+        "prefill_ms": {
+          "value": 140.583,
+          "source": "server"
+        },
+        "decode_ms": {
+          "value": 1201.722,
+          "source": "server"
+        },
+        "load_ms": null
+      },
+      "composition": {
+        "system": {
+          "value": 317,
+          "source": "estimate"
+        },
+        "tools": {
+          "value": 229,
+          "source": "estimate"
+        },
+        "history": {
+          "value": 0,
+          "source": "estimate"
+        },
+        "new_content": {
+          "value": 132,
+          "source": "estimate"
+        }
+      },
+      "linked_to": 4,
+      "new_conversation": false,
+      "prefix_tokens": 0,
+      "break_cause": "system_changed",
+      "compaction": false,
+      "predicted_reuse": 0.0,
+      "observed_reuse": 0.2359882005899705,
+      "cause": null,
+      "lost_client": {
+        "cause": "system_changed",
+        "tokens": 248,
+        "ms": {
+          "value": 67.30614671814672,
+          "source": "server"
+        }
+      },
+      "lost_external": null,
+      "side_calls_between": [],
+      "other_conversations_between": [
+        5
+      ],
+      "other_domains_between": [],
+      "loss_measured": true
+    },
+    {
+      "id": 7,
+      "api": "openai_chat",
+      "model": "/home/user/models/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
+      "client": "real-agent/2",
+      "t_start_ms": 1798307038171,
+      "kind": "turn",
+      "side_call_shape": null,
+      "session": 1,
+      "conversation": 2,
+      "turn": 2,
+      "counts": {
+        "prompt_tokens": {
+          "value": 443,
+          "source": "server"
+        },
+        "completion_tokens": {
+          "value": 65,
+          "source": "server"
+        },
+        "reused_tokens": {
+          "value": 385,
+          "source": "server"
+        },
+        "evaluated_tokens": {
+          "value": 58,
+          "source": "server"
+        },
+        "prefill_ms": {
+          "value": 102.83,
+          "source": "server"
+        },
+        "decode_ms": {
+          "value": 497.683,
+          "source": "server"
+        },
+        "load_ms": null
+      },
+      "composition": {
+        "system": {
+          "value": 304,
+          "source": "estimate"
+        },
+        "tools": {
+          "value": 88,
+          "source": "estimate"
+        },
+        "history": {
+          "value": 14,
+          "source": "estimate"
+        },
+        "new_content": {
+          "value": 38,
+          "source": "estimate"
+        }
+      },
+      "linked_to": 5,
+      "new_conversation": false,
+      "prefix_tokens": 405,
+      "break_cause": null,
+      "compaction": false,
+      "predicted_reuse": 0.9144602851323828,
+      "observed_reuse": 0.8690744920993227,
+      "cause": null,
+      "lost_client": null,
+      "lost_external": null,
+      "side_calls_between": [],
+      "other_conversations_between": [
+        6
+      ],
+      "other_domains_between": [],
+      "loss_measured": true
+    },
+    {
+      "id": 8,
+      "api": "openai_chat",
+      "model": "/home/user/models/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
+      "client": "real-agent/2",
+      "t_start_ms": 1798307038790,
+      "kind": "turn",
+      "side_call_shape": null,
+      "session": 1,
+      "conversation": 2,
+      "turn": 3,
+      "counts": {
+        "prompt_tokens": {
+          "value": 525,
+          "source": "server"
+        },
+        "completion_tokens": {
+          "value": 128,
+          "source": "server"
+        },
+        "reused_tokens": {
+          "value": 438,
+          "source": "server"
+        },
+        "evaluated_tokens": {
+          "value": 87,
+          "source": "server"
+        },
+        "prefill_ms": {
+          "value": 138.132,
+          "source": "server"
+        },
+        "decode_ms": {
+          "value": 1274.284,
+          "source": "server"
+        },
+        "load_ms": null
+      },
+      "composition": {
+        "system": {
+          "value": 315,
+          "source": "estimate"
+        },
+        "tools": {
+          "value": 91,
+          "source": "estimate"
+        },
+        "history": {
+          "value": 53,
+          "source": "estimate"
+        },
+        "new_content": {
+          "value": 66,
+          "source": "estimate"
+        }
+      },
+      "linked_to": 7,
+      "new_conversation": false,
+      "prefix_tokens": 459,
+      "break_cause": null,
+      "compaction": false,
+      "predicted_reuse": 0.875222816399287,
+      "observed_reuse": 0.8342857142857143,
+      "cause": null,
+      "lost_client": null,
+      "lost_external": null,
+      "side_calls_between": [],
+      "other_conversations_between": [],
+      "other_domains_between": [],
+      "loss_measured": true
+    },
+    {
+      "id": 9,
+      "api": "openai_chat",
+      "model": "/home/user/models/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
+      "client": "real-agent/1",
+      "t_start_ms": 1798307039068,
+      "kind": "turn",
+      "side_call_shape": null,
+      "session": 1,
+      "conversation": 1,
+      "turn": 5,
+      "counts": {
+        "prompt_tokens": {
+          "value": 696,
+          "source": "server"
+        },
+        "completion_tokens": {
+          "value": 114,
+          "source": "server"
+        },
+        "reused_tokens": {
+          "value": 179,
+          "source": "server"
+        },
+        "evaluated_tokens": {
+          "value": 517,
+          "source": "server"
+        },
+        "prefill_ms": {
+          "value": 174.455,
+          "source": "server"
+        },
+        "decode_ms": {
+          "value": 971.969,
+          "source": "server"
+        },
+        "load_ms": null
+      },
+      "composition": {
+        "system": {
+          "value": 320,
+          "source": "estimate"
+        },
+        "tools": {
+          "value": 232,
+          "source": "estimate"
+        },
+        "history": {
+          "value": 0,
+          "source": "estimate"
+        },
+        "new_content": {
+          "value": 144,
+          "source": "estimate"
+        }
+      },
+      "linked_to": 6,
+      "new_conversation": false,
+      "prefix_tokens": 0,
+      "break_cause": "system_changed",
+      "compaction": false,
+      "predicted_reuse": 0.0,
+      "observed_reuse": 0.257183908045977,
+      "cause": null,
+      "lost_client": {
+        "cause": "system_changed",
+        "tokens": 247,
+        "ms": {
+          "value": 83.34697292069633,
+          "source": "server"
+        }
+      },
+      "lost_external": null,
+      "side_calls_between": [],
+      "other_conversations_between": [
+        7,
+        8
+      ],
+      "other_domains_between": [],
+      "loss_measured": true
+    },
+    {
+      "id": 11,
+      "api": "openai_chat",
+      "model": "no-such-model",
+      "client": "real-agent/2",
+      "t_start_ms": 1798307040222,
+      "kind": "turn",
+      "side_call_shape": null,
+      "session": 2,
+      "conversation": 3,
+      "turn": 1,
+      "counts": {
+        "prompt_tokens": {
+          "value": 105,
+          "source": "server"
+        },
+        "completion_tokens": {
+          "value": 42,
+          "source": "server"
+        },
+        "reused_tokens": {
+          "value": 0,
+          "source": "server"
+        },
+        "evaluated_tokens": {
+          "value": 105,
+          "source": "server"
+        },
+        "prefill_ms": {
+          "value": 50.652,
+          "source": "server"
+        },
+        "decode_ms": {
+          "value": 565.362,
+          "source": "server"
+        },
+        "load_ms": null
+      },
+      "composition": {
+        "system": {
+          "value": 0,
+          "source": "estimate"
+        },
+        "tools": {
+          "value": 104,
+          "source": "estimate"
+        },
+        "history": {
+          "value": 0,
+          "source": "estimate"
+        },
+        "new_content": {
+          "value": 1,
+          "source": "estimate"
+        }
+      },
+      "linked_to": null,
+      "new_conversation": false,
+      "prefix_tokens": null,
+      "break_cause": null,
+      "compaction": false,
+      "predicted_reuse": null,
+      "observed_reuse": null,
+      "cause": null,
+      "lost_client": null,
+      "lost_external": null,
+      "side_calls_between": [],
+      "other_conversations_between": [],
+      "other_domains_between": [],
+      "loss_measured": false
+    },
+    {
+      "id": 12,
+      "api": "openai_chat",
+      "model": "/home/user/models/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
+      "client": "real-agent/1",
+      "t_start_ms": 1798307040341,
+      "kind": "turn",
+      "side_call_shape": null,
+      "session": 1,
+      "conversation": 1,
+      "turn": 6,
+      "counts": {
+        "prompt_tokens": {
+          "value": 732,
+          "source": "server"
+        },
+        "completion_tokens": {
+          "value": 128,
+          "source": "server"
+        },
+        "reused_tokens": {
+          "value": 195,
+          "source": "server"
+        },
+        "evaluated_tokens": {
+          "value": 537,
+          "source": "server"
+        },
+        "prefill_ms": {
+          "value": 157.092,
+          "source": "server"
+        },
+        "decode_ms": {
+          "value": 933.888,
+          "source": "server"
+        },
+        "load_ms": null
+      },
+      "composition": {
+        "system": {
+          "value": 322,
+          "source": "estimate"
+        },
+        "tools": {
+          "value": 233,
+          "source": "estimate"
+        },
+        "history": {
+          "value": 0,
+          "source": "estimate"
+        },
+        "new_content": {
+          "value": 178,
+          "source": "estimate"
+        }
+      },
+      "linked_to": 9,
+      "new_conversation": false,
+      "prefix_tokens": 0,
+      "break_cause": "system_changed",
+      "compaction": false,
+      "predicted_reuse": 0.0,
+      "observed_reuse": 0.26639344262295084,
+      "cause": null,
+      "lost_client": {
+        "cause": "system_changed",
+        "tokens": 243,
+        "ms": {
+          "value": 71.08632402234637,
+          "source": "server"
+        }
+      },
+      "lost_external": null,
+      "side_calls_between": [],
+      "other_conversations_between": [],
+      "other_domains_between": [
+        11
+      ],
+      "loss_measured": true
+    },
+    {
+      "id": 14,
+      "api": "openai_chat",
+      "model": "no-such-model",
+      "client": "real-agent/1",
+      "t_start_ms": 1798307041561,
+      "kind": "turn",
+      "side_call_shape": null,
+      "session": 2,
+      "conversation": 4,
+      "turn": 1,
+      "counts": {
+        "prompt_tokens": {
+          "value": 235,
+          "source": "server"
+        },
+        "completion_tokens": {
+          "value": 42,
+          "source": "server"
+        },
+        "reused_tokens": {
+          "value": 0,
+          "source": "server"
+        },
+        "evaluated_tokens": {
+          "value": 235,
+          "source": "server"
+        },
+        "prefill_ms": {
+          "value": 66.519,
+          "source": "server"
+        },
+        "decode_ms": {
+          "value": 294.743,
+          "source": "server"
+        },
+        "load_ms": null
+      },
+      "composition": {
+        "system": {
+          "value": 0,
+          "source": "estimate"
+        },
+        "tools": {
+          "value": 234,
+          "source": "estimate"
+        },
+        "history": {
+          "value": 0,
+          "source": "estimate"
+        },
+        "new_content": {
+          "value": 1,
+          "source": "estimate"
+        }
+      },
+      "linked_to": null,
+      "new_conversation": false,
+      "prefix_tokens": null,
+      "break_cause": null,
+      "compaction": false,
+      "predicted_reuse": null,
+      "observed_reuse": null,
+      "cause": null,
+      "lost_client": null,
+      "lost_external": null,
+      "side_calls_between": [],
+      "other_conversations_between": [],
+      "other_domains_between": [],
+      "loss_measured": false
+    }
+  ]
+}

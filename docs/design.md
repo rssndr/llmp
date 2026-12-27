@@ -474,9 +474,9 @@ windows. No new estimation — every number reads from the rows.
   contributes rows to each window it touches; nothing is split or
   double-counted.
 - **Buckets:** day = UTC calendar day, labelled `2026-12-26`; week = a
-  7-day bucket anchored at the Unix epoch (1970-01-01, a Thursday),
-  labelled by its start date; month = UTC calendar month, labelled
-  `2026-12`.
+  7-day bucket starting Monday, labelled by its start date; month = UTC
+  calendar month, labelled `2026-12`. Buckets are UTC: a user behind or
+  ahead of UTC sees day boundaries shifted against their local midnight.
 - **Totals are always paired with a share:** each rollup carries
   `prefill_ms`, `lost_ms`, `lost_tokens`, `lost_share` =
   `lost_ms / prefill_ms` (null when either side is unmeasured), and
@@ -507,12 +507,25 @@ identical output.
   when both are known, else the bulk rate; `bulk` = Σprefill/Σevaluated
   over the model's rows with ≥ 50 evaluated tokens and a server-sourced
   prefill. `low = Σ T_i × min(own_i, bulk)`, `high = Σ T_i × max(own_i,
-  bulk)`. Every estimated `savings_ms` has source `estimate`; a saving
-  that is itself a measured loss keeps its measured source.
+  bulk)`, each row's contribution capped at its own `prefill_ms` — a fix
+  cannot save more than the row's whole prefill. Every counterfactual
+  saving carries source `estimate`.
+- **Size-based classes price only what was actually evaluated.** On a
+  warm turn the tool block and system prompt sit inside the reused
+  prefix, so removing them saves no prefill time there. Per row,
+  `evaluated head = clamp(system + tools − reused, 0, head)` (for the
+  system class, `clamp(system − reused, 0, system)`); rows without reuse
+  counters contribute nothing (not measured, as with losses). Tool
+  classes scale by `offered / requests` since rows don't record which
+  tools they offered. `savings_tokens` remains the context-window cost
+  (schema × offered), which is real regardless of reuse.
 - **Non-additivity:** every counterfactual suggestion carries
   `additive: false` — its saving is an upper bound and savings overlap.
-  The host caps summed savings at the measured total loss. A true joint
-  counterfactual ("all fixes applied") is deferred.
+  `combined_loss_bound(rows, suggestions)` prices the union of the
+  loss-based suggestions' rows, each row's measured loss counted once;
+  the doctor shows it capped at the measured loss, and shows size-based
+  savings separately against total prefill. A true joint counterfactual
+  ("all fixes applied") is deferred.
 - Tool suggestions carry no model (tool findings have none); their ms
   are priced at the client's aggregate bulk rate over all its models,
   same ≥ 50 rule.
@@ -532,7 +545,7 @@ identical output.
 |---|---|---|---|
 | `stabilize_prompt_tail` | in the `prefix_break` link population, breaks where the changed system message keeps its `head` hash but changes its `tail`; ≥ 2 breaks and ≥ `prefix_break_share_bp` of links | `role`, `breaks`, `links` | yes |
 | `stabilize_system_prompt` | `prefix_break` findings with `break_cause: system_changed`, excluding tail-only breaks; saving = Σ `lost_client` of those rows, priced | `break_cause`, `broken`, `links` | yes (rougher) |
-| `volatile_prompt_content` | full mode only (`Msg.text`): among `system_changed` breaks, the changed system message matches a date/time-like pattern (ISO 8601 date, `HH:MM[:SS]`, weekday or month name, "today"/"tomorrow"/"yesterday"); ≥ 2 matching breaks | `pattern`, `breaks` | no |
+| `volatile_prompt_content` | full mode only (`Msg.text`): among `system_changed` breaks, the *changed span* of the system message (common prefix/suffix removed, expanded to word boundaries) matches a date/time-like pattern (ISO 8601 date, `HH:MM[:SS]`, weekday or month name — not "may" — "today"/"tomorrow"/"yesterday"); ≥ 2 matching breaks | `pattern`, `breaks` | no |
 | `remove_unused_tool` | `unused_tool` findings; `savings_tokens = schema_tokens × offered` | `tool`, `offered`, `schema_tokens` | yes |
 | `shrink_tool_schema` | `large_tool_schema` findings; `savings_tokens = (schema_tokens − threshold) × offered` | `tool`, `schema_tokens`, `threshold`, `offered` | yes |
 | `shrink_system_prompt` | `large_system_prompt` findings; `savings_tokens = Σ (composition.system − threshold)` over the finding's rows | `system_tokens`, `threshold`, `rows` | yes |

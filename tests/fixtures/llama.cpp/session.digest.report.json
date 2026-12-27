@@ -163,18 +163,23 @@
       "kind": "remove_unused_tool",
       "model": null,
       "client": "llmp-drive/1",
-      "rows": [],
+      "rows": [
+        1,
+        2,
+        5,
+        9
+      ],
       "savings_tokens": {
         "value": 420,
         "source": "estimate"
       },
       "savings_ms": {
         "low": {
-          "value": 435.51966250917104,
+          "value": 146.5731088544287,
           "source": "estimate"
         },
         "high": {
-          "value": 435.51966250917104,
+          "value": 352.37804794411306,
           "source": "estimate"
         }
       },
@@ -190,18 +195,23 @@
       "kind": "remove_unused_tool",
       "model": null,
       "client": "llmp-drive/1",
-      "rows": [],
+      "rows": [
+        1,
+        2,
+        5,
+        9
+      ],
       "savings_tokens": {
         "value": 357,
         "source": "estimate"
       },
       "savings_ms": {
         "low": {
-          "value": 370.19171313279537,
+          "value": 125.6243476986782,
           "source": "estimate"
         },
         "high": {
-          "value": 370.19171313279537,
+          "value": 301.2323108552107,
           "source": "estimate"
         }
       },

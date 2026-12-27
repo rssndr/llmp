@@ -333,18 +333,31 @@
       "kind": "remove_unused_tool",
       "model": null,
       "client": "llmp-drive/1 #1",
-      "rows": [],
+      "rows": [
+        1,
+        2,
+        3,
+        6,
+        10,
+        11,
+        14,
+        15,
+        18,
+        19,
+        22,
+        24
+      ],
       "savings_tokens": {
         "value": 420,
         "source": "estimate"
       },
       "savings_ms": {
         "low": {
-          "value": 114.91402545210984,
+          "value": 112.98522987727446,
           "source": "estimate"
         },
         "high": {
-          "value": 114.91402545210984,
+          "value": 118.32332744949231,
           "source": "estimate"
         }
       },
@@ -391,18 +404,31 @@
       "kind": "remove_unused_tool",
       "model": null,
       "client": "llmp-drive/1 #1",
-      "rows": [],
+      "rows": [
+        1,
+        2,
+        3,
+        6,
+        10,
+        11,
+        14,
+        15,
+        18,
+        19,
+        22,
+        24
+      ],
       "savings_tokens": {
         "value": 357,
         "source": "estimate"
       },
       "savings_ms": {
         "low": {
-          "value": 97.67692163429336,
+          "value": 96.0374453956833,
           "source": "estimate"
         },
         "high": {
-          "value": 97.67692163429336,
+          "value": 100.57482833206846,
           "source": "estimate"
         }
       },
@@ -418,18 +444,24 @@
       "kind": "remove_unused_tool",
       "model": null,
       "client": "other-agent/2",
-      "rows": [],
+      "rows": [
+        5,
+        9,
+        13,
+        17,
+        21
+      ],
       "savings_tokens": {
         "value": 280,
         "source": "estimate"
       },
       "savings_ms": {
         "low": {
-          "value": 75.2838874680307,
+          "value": 73.72422501867236,
           "source": "estimate"
         },
         "high": {
-          "value": 75.2838874680307,
+          "value": 76.51477702045479,
           "source": "estimate"
         }
       },
@@ -445,18 +477,24 @@
       "kind": "remove_unused_tool",
       "model": null,
       "client": "other-agent/2",
-      "rows": [],
+      "rows": [
+        5,
+        9,
+        13,
+        17,
+        21
+      ],
       "savings_tokens": {
         "value": 240,
         "source": "estimate"
       },
       "savings_ms": {
         "low": {
-          "value": 64.52904640116917,
+          "value": 63.19219287314773,
           "source": "estimate"
         },
         "high": {
-          "value": 64.52904640116917,
+          "value": 65.58409458896125,
           "source": "estimate"
         }
       },
@@ -472,18 +510,24 @@
       "kind": "remove_unused_tool",
       "model": null,
       "client": "llmp-drive/1 #2",
-      "rows": [],
+      "rows": [
+        4,
+        8,
+        12,
+        16,
+        20
+      ],
       "savings_tokens": {
         "value": 180,
         "source": "estimate"
       },
       "savings_ms": {
         "low": {
-          "value": 49.63847321805145,
+          "value": 48.099761258766094,
           "source": "estimate"
         },
         "high": {
-          "value": 49.63847321805145,
+          "value": 50.88239392198439,
           "source": "estimate"
         }
       },

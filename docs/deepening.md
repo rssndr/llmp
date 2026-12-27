@@ -50,12 +50,18 @@ opt-in, and are recorded as calibration data.
 - Analysis engine (`table.rs`: sessions, side-calls, prefix, reuse, loss,
   cause) — solid, and the foundation counterfactuals build on. **Not a
   replacement target.**
-- `findings.rs` — static severity rules with fixed thresholds; the part
-  that makes the tool feel "random". Replacement target.
-- The report already carries per-cause attribution (`by_cause`:
-  tokens / ms / rows), and `analyze` already merges multiple files and
-  renumbers ids (`design.md` §7 CLI) — cross-file sessions work today;
-  windowed aggregation is the only new piece.
+- `findings.rs` — severity rules now read their thresholds from
+  `Config::Thresholds` (defaults unchanged), so they are tunable data.
+  `analyze` still presents them in the old severity order; the
+  deepening lives in `llmp doctor`, which ranks by quantified savings.
+  This is the agreed compromise on "replace, don't extend": the static
+  rules were made configurable, not deleted, and the random feel is
+  addressed in doctor's output rather than in analyze's.
+- Built (2026-12-26): windowed aggregation (`--windows`,
+  `report.windows`), the suggestion engine (`report.suggestions`, seven
+  classes, design.md §12), `llmp doctor`, `llmp usage-summary`
+  (design.md §13). Validated end-to-end against a real llama-server
+  recording, full and digest mode (tests/fixtures/llama.cpp-live).
 - `design.md` §6.5 already prices a re-evaluated token:
   `lost_ms = lost × min(own rate, bulk rate)`.
 
@@ -155,13 +161,13 @@ require full mode.
 
 llmp is the *passive observation* project. `~/projects/bench/moe-picker/`
 is the *active probing* project (the picker's side of the contract is in
-`~/projects/bench/moe-picker/docs/NOTES.md`). Planned hand-offs (not
-built):
+`~/projects/bench/moe-picker/docs/NOTES.md`). Hand-offs:
 
 1. **Objective inputs (picker v3) — a derived artifact, not report
    parsing.** `llmp usage-summary --json` → versioned
    `{model, ctx_percentiles {p50,p90,p99,max}, prefill_share,
-   decode_share, peak_parallel_conversations}`. The picker needs three
+   decode_share, peak_parallel_conversations}` — **built**; the picker
+   side (consuming it) is still pending. The picker needs three
    numbers: context target, objective weights, slot count. Stable
    contract; the picker's "works without it" fallback stays intact.
 2. **Shared conventions, not a shared format.** Full recordings contain

@@ -79,8 +79,40 @@ llmp analyze FILE... [--json] [--tokenize URL] [--gap-seconds N]
   counts (llama.cpp), instead of estimating from characters.
 - `--gap-seconds N` sets how long a pause splits two sessions
   (default 60).
+- `--windows day|week|month` adds calendar-window rollups to the
+  report and the summary: requests, lost time and its share of
+  prefill per window, with partial edge windows flagged.
 
 Exit codes: `0` success, `1` runtime error, `2` usage error.
+
+**3. Doctor.** Ranked, quantified suggestions:
+
+```
+llmp doctor FILE... [--json] [--gap-seconds N]
+```
+
+Each suggestion names the finding, the suggested change, and an
+estimated saving as a range. Savings are upper bounds and overlap:
+loss-based suggestions are bounded together by the measured loss (each
+row counted once), and size-based savings (tool schemas, system prompt
+size) are shown separately against total prefill, since they only
+materialize on turns where those tokens were actually evaluated.
+Estimated numbers are labelled as estimates. On `--digest` recordings
+the classes that need message text (spotting a date in the prompt, say)
+stay silent; everything else words itself identically, so digest and
+full recordings give the same advice.
+
+**4. Usage summary.** The derived artifact for bench tooling:
+
+```
+llmp usage-summary FILE... [--json] [--gap-seconds N]
+```
+
+Per model: request count, context-length percentiles
+(p50/p90/p99/max), the prefill/decode time balance, and the peak
+number of parallel conversations — the inputs a flag picker needs to
+size `--ctx`, choose its objective, and count slots. Versioned
+(`v: 1`); the shape is documented in `docs/format.md`.
 
 ## As a library
 
