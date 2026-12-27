@@ -48,6 +48,8 @@ one a different agent.
 | Directory | Server | API | Verified |
 |---|---|---|---|
 | `llama.cpp` | llama.cpp b10015 | `/v1/chat/completions` | yes, full and digest mode, and four parallel agents |
+| `llama.cpp-live` | llama.cpp b10015 | `/v1/chat/completions` | yes, two live-driven agents, full and digest mode |
+| `llama.cpp-soak` | llama.cpp 1.1.1-dev (a4e5552db) | `/v1/chat/completions` | yes, 35B MoE soak, three agents, full mode |
 | `ollama` | Ollama 0.32.14 | `/api/chat` | yes |
 | `ollama-openai` | Ollama 0.32.14 | `/v1/chat/completions` | yes |
 | — | vLLM | `/v1/chat/completions` | no: not installed on the maintainer's machine |
