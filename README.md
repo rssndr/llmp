@@ -12,7 +12,7 @@ is made of.
 
 ```
 $ llmp analyze session.jsonl
-llmp: 9 requests over 18.3 s, 8 analysed, 7 conversation turns
+llmp: 9 requests over 18.3 s, 8 analysed, 7 turns in 2 conversations
 time lost re-processing prompts: 411 ms of 1.5 s prefill (27%), 594 tokens
   by cause: system prompt changes 411 ms (594 tokens)
 coverage: 8 of 9 records analysed (1 not chat); reuse reported on 7 of 7 turns, timing on 7
@@ -92,7 +92,12 @@ llmp doctor FILE... [--json] [--gap-seconds N]
 ```
 
 Each suggestion names the finding, the suggested change, and an
-estimated saving as a range. Savings are upper bounds and overlap:
+estimated saving as a range. The classes: stabilize a prompt whose tail
+keeps changing, stabilize a system prompt that changes outright, move
+volatile content (dates, times, weekday names) out of the prompt, remove
+a tool that is offered but never called, shrink an oversized tool schema
+or system prompt, and move side-calls off the conversation model.
+Savings are upper bounds and overlap:
 loss-based suggestions are bounded together by the measured loss (each
 row counted once), and size-based savings (tool schemas, system prompt
 size) are shown separately against total prefill, since they only
@@ -100,7 +105,10 @@ materialize on turns where those tokens were actually evaluated.
 Estimated numbers are labelled as estimates. On `--digest` recordings
 the classes that need message text (spotting a date in the prompt, say)
 stay silent; everything else words itself identically, so digest and
-full recordings give the same advice.
+full recordings give the same advice. The estimates are checked against
+reality: on a 1h17m soak of a 35B MoE server driving three agents
+(`tests/fixtures/llama.cpp-soak`), every loss-based estimate bracketed
+its measured loss, with the low end equal to it.
 
 **4. Usage summary.** The derived artifact for bench tooling:
 
@@ -205,7 +213,7 @@ tool schemas and system prompts.
 
 | Server | API | Status | What it reports |
 |---|---|---|---|
-| llama.cpp | `/v1/chat/completions` | verified (b10015) | everything, including reuse; the only one where time lost can be measured |
+| llama.cpp | `/v1/chat/completions` | verified (b10015, and a 35B MoE soak on a4e5552db) | everything, including reuse; the only one where time lost can be measured |
 | Ollama | `/api/chat` | verified (0.32.14) | prompt size and prefill time, but not reuse |
 | Ollama | `/v1/chat/completions` | verified (0.32.14) | prompt size only in non-streamed replies; prefill time from the proxy |
 | vLLM | `/v1/chat/completions` | **unverified** | expected: prompt size and reuse (`cached_tokens`); prefill time from the proxy |
